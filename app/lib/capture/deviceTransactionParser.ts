@@ -2,13 +2,32 @@ import { log } from '../observability/log';
 import { detectForeignCurrency } from '../money/foreignCurrency';
 import { formatVendorName } from '../vendors/formatVendorName';
 
+/**
+ * Wording that, on its own, means no money was spent.
+ *
+ * A spending word anywhere in the same alert still wins (see `shouldReject`),
+ * so a purchase alert that also quotes a balance or the points it earned is
+ * still captured. The "earned" entries are rewards and cashback paid INTO the
+ * account — "You earned a reward! You earned $23.39 from the 1% match this
+ * month" was captured as a $23.39 purchase from a merchant called "The 1".
+ *
+ * Mirrored into STOP_PHRASES in native/android/NotificationListener.java,
+ * kept in step by quietNonSpendingAlerts.test.ts.
+ */
 // STOP_PHRASES_BEGIN
 const STOP_PHRASES = [
-  'verification code', 'security code', 'otp', 'passcode', '2fa', 'password', 'login', 'signed in', 'new device',
+  'verification code', 'security code', 'otp', 'passcode', '2fa', 'password', 'login', 'signed in',
+  'new device',
   'statement', 'e-statement', 'payment due', 'due date',
   'account balance', 'available balance', 'current balance', 'balance is',
-  'deposit', 'payroll', 'salary', 'interest', 'dividend', 'e-transfer received', 'etransfer received', 'transfer received', 'money received',
+  'deposit', 'payroll', 'salary', 'interest', 'dividend', 'e-transfer received',
+  'etransfer received', 'transfer received', 'money received',
   'available credit', 'credit limit',
+  'earned a reward', 'you earned', "you've earned", 'youve earned', 'you have earned',
+  'requested', 'request for', 'money request', 'cash back', 'cash-back', 'round-up', 'roundup',
+  'invested', 'portfolio',
+  'you saved', 'order to buy', 'order to sell', 'recurring buy', 'you bought $', 'was filled',
+  'order filled',
 ];
 // STOP_PHRASES_END
 
@@ -42,7 +61,8 @@ const REFUND_PHRASES = [
 
 // GO_PHRASES_BEGIN
 const GO_PHRASES = [
-  'spend', 'spent', 'purchase', 'purchased', 'debit', 'debit purchase', 'pos', 'tap', 'tapped', 'charged', 'charge',
+  'spend', 'spent', 'purchase', 'purchased', 'debit', 'debit purchase', 'pos ', 'pos:', 'tap',
+  'tapped', 'charged', 'charge',
   'payment', 'bill payment', 'bill paid', 'paid', 'payment to',
   'transfer to', 'sent to', 'e-transfer sent', 'etransfer sent', 'interac e-transfer sent',
   'cost', 'costs', 'pre-authorized debit', 'preauthorized debit',
@@ -50,6 +70,7 @@ const GO_PHRASES = [
   // PRE_AUTH_PHRASES still win over this — see isLikelyPreAuth below.
   'approved',
   'withdrawal', 'atm withdrawal',
+  'with visa', 'with mastercard', 'with amex', 'with debit',
 ];
 // GO_PHRASES_END
 
@@ -70,6 +91,8 @@ const PRE_AUTH_PHRASES = [
   'authorization hold', 'pre-authorization', 'preauthorization',
   'temporary hold', 'hold placed', 'pending transaction',
   'authorization pending', 'pending charge', 'pending purchase',
+  'a hold of', 'hold of $', 'placed a hold', 'is pending',
+  'temporary authorization', 'pending:',
 ];
 
 /**
@@ -113,6 +136,9 @@ const INCOME_PHRASES = [
   'deposit received', 'deposited the funds', 'direct deposit',
   'has been deposited', 'have been deposited', 'automatically deposited',
   'auto-deposit', 'autodeposit', 'payroll', 'salary',
+  ' paid you ', 'you got $', 'has arrived', 'have arrived',
+  'you got ca$', 'you got us$',
+  'was deposited', 'were deposited',
 ];
 // INCOME_PHRASES_END
 
@@ -174,6 +200,7 @@ const FAILED_CHARGE_PHRASES = [
   'did not go through', 'unable to process', 'do not honour', 'do not honor',
   'was cancelled', 'was canceled', 'has been cancelled', 'has been canceled',
   'payment returned', 'returned unpaid',
+  'has expired', 'was not accepted',
 ];
 // FAILED_CHARGE_PHRASES_END
 
@@ -208,6 +235,11 @@ const FAILED_CHARGE_PHRASES = [
  * LOBLAWS. Available credit: $4,120.00"), so those stay in STOP_PHRASES where
  * a spending word in the same sentence can still overrule them.
  *
+ * The last group is the bank's own reporting: a bill that is ready, a weekly
+ * or monthly spending summary, a budget alert. Each quotes a dollar figure
+ * and often the word "spent" ("Your weekly summary: you spent $340.20"), and
+ * none is a purchase.
+ *
  * Mirrored into BILL_NOTICE_PHRASES in
  * native/android/NotificationListener.java; kept in step by
  * quietNonSpendingAlerts.test.ts.
@@ -219,8 +251,113 @@ const BILL_NOTICE_PHRASES = [
   'e-statement', 'estatement', 'payment reminder',
   'received your payment', 'payment received', 'payment has been received',
   'payment was received', 'thank you for your payment',
+  'your bill of', 'bill is ready', 'bill is available', 'weekly summary', 'monthly summary',
+  'spending summary', 'your spending this', 'budget this', 'your budget',
 ];
 // BILL_NOTICE_PHRASES_END
+
+/**
+ * Money moved between the user's own accounts.
+ *
+ * Paying your own credit card, topping up savings, interest landing in a TFSA:
+ * none of it is spending, and the purchases a card payment settles were each
+ * captured already. These alerts say "paid" or "transfer" and name an amount,
+ * so every other rule reads them as a purchase from a merchant called "Your
+ * Savings Account" or "Savings To Chequing".
+ *
+ * Recognised two ways. A merchant that turns out to be one of the user's own
+ * accounts ("to your TD Visa", "to your savings account"). And an alert that
+ * moves money FROM one account type TO another.
+ *
+ * Not mirrored to the native listener, which therefore still announces these.
+ * That is the safe direction: the worst it costs is a notification for
+ * something that never reaches Review.
+ */
+const ACCOUNT_WORDS = 'chequing|checking|savings|tfsa|rrsp|fhsa|resp|line of credit|credit card|visa|mastercard|amex|account';
+const OWN_ACCOUNT_TYPES = 'chequing|checking|savings|tfsa|rrsp|fhsa|resp';
+const OWN_ACCOUNT_VENDOR = new RegExp(
+  `^(?:(?:your|my)\\s+(?:[\\w'-]+\\s+){0,3}?(?:${ACCOUNT_WORDS})\\b|(?:${OWN_ACCOUNT_TYPES})(?:\\s+account)?$)`,
+  'i',
+);
+// The destination has to be unmistakably the user's: "to your ..." or a bare
+// account type ("to Savings"). "to John's account" is somebody else's, and an
+// e-Transfer there is real spending.
+const ACCOUNT_TO_ACCOUNT = new RegExp(
+  `\\bfrom\\s+(?:your\\s+|my\\s+)?(?:[\\w'-]+\\s+){0,2}?(?:${ACCOUNT_WORDS})\\b.{0,60}?`
+  + `\\bto\\s+(?:(?:your|my)\\s+(?:[\\w'-]+\\s+){0,2}?(?:${ACCOUNT_WORDS})|(?:${OWN_ACCOUNT_TYPES}))\\b`,
+  'i',
+);
+
+/**
+ * Money that is going to move, not money that has.
+ *
+ * "Your pre-authorized payment to NETFLIX of $16.49 will be processed
+ * tomorrow" and "Upcoming payment: $16.49 to Netflix on Dec 3" each named a
+ * payee and an amount and were captured as spending on the day of the
+ * reminder. The real charge then arrives as its own alert, so the month
+ * counted it twice.
+ *
+ * Refused only when nothing in the same alert says money ALREADY moved. A
+ * receipt routinely mentions the next date too — "You were charged $10.99.
+ * Your plan renews on Jan 3" — and that one is a real charge.
+ *
+ * Not mirrored to the native listener, which therefore still announces these.
+ * That is the safe direction: the worst it costs is a notification for
+ * something that never reaches Review.
+ */
+const FUTURE_CHARGE_PHRASES = [
+  'is due', 'is scheduled', 'scheduled for', 'will be processed', 'will be charged',
+  'will be withdrawn', 'will be debited', 'upcoming payment', 'upcoming charge',
+  'renews on', 'will renew', 'coming up',
+];
+const MONEY_ALREADY_MOVED = /\b(?:you\s+(?:just\s+)?(?:spent|paid|were charged)|(?:was|were|has been|have been)\s+(?:charged|made|approved|posted|processed|completed)|purchase of [$\d][^.]*\bat\b)/;
+
+/**
+ * "at <merchant>" up to the end of its sentence. Removed before the stop
+ * phrases are consulted. Mirrored as MERCHANT_CLAUSE in
+ * native/android/NotificationListener.java; quietNonSpendingAlerts.test.ts
+ * holds the two patterns identical.
+ */
+// MERCHANT_CLAUSE_BEGIN
+const MERCHANT_CLAUSE = /\b(?:at|merchant:) [^.]*/g;
+// MERCHANT_CLAUSE_END
+
+/**
+ * The sentence holding the first amount, in lower-cased, whitespace-collapsed
+ * text. The whole text when there is no amount. Mirrored as moneySentence in
+ * native/android/NotificationListener.java.
+ */
+// MONEY_SENTENCE_BEGIN
+export function moneySentence(lower: string): string {
+  const at = lower.search(/[$£€]/);
+  if (at < 0) return lower;
+  let start = 0;
+  for (let i = 0; i + 1 < at; i++) {
+    if ('.!?'.includes(lower[i]) && lower[i + 1] === ' ') start = i + 2;
+  }
+  let end = lower.length;
+  for (let i = at; i + 1 < lower.length; i++) {
+    if ('.!?'.includes(lower[i]) && lower[i + 1] === ' ') { end = i + 1; break; }
+  }
+  return lower.slice(start, end);
+}
+// MONEY_SENTENCE_END
+
+/**
+ * An e-Transfer coming FROM someone. One going out says "to"; "from your
+ * chequing account" is the user's own money leaving, so it is excluded.
+ * Not mirrored — the listener still announces these, the safe direction.
+ */
+/**
+ * A transfer INTO one of the user's own accounts: "Your recurring transfer of
+ * $100.00 to Savings ran today", "Transfer of $300.00 to your TFSA". Needs a
+ * transfer word, so "a purchase at SAVINGS PLUS" is not caught by it.
+ */
+const TRANSFER_TO_OWN_ACCOUNT = new RegExp(
+  `\\b(?:transfer|transferred|moved|contribution)\\b.{0,40}?\\bto\\s+(?:your\\s+|my\\s+)?(?:${OWN_ACCOUNT_TYPES})\\b`,
+);
+
+const INCOMING_E_TRANSFER = /\be-?transfer\s+(?:of\s+[a-z]{0,3}\$[\d,.]+\s+)?from\s+(?!your\b|my\b)/;
 
 const amountRegex = /(?<!\w)(?:\$|cad\s*)\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:[.,]([0-9]{1,2}))?(?!\w)|(?<!\w)([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))(?!\w)/gi;
 
@@ -355,6 +492,12 @@ export function pickAmount(candidates: AmountCandidate[], tLower: string): numbe
     if (balanceHints.test(window)) score -= 6;
     if (/for\s+[$0-9]/.test(window)) score += 2;
     if (window.includes('balance') && window.includes('now')) score -= 3;
+    // What sits right against the figure says the most: "balance is
+    // $1,234.56 after a $12.00 purchase" puts both words inside each
+    // other's wide window.
+    const near = tLower.slice(Math.max(0, c.startIndex - 20), Math.min(tLower.length, c.endIndex + 20));
+    if (/balance|available|limit/.test(near)) score -= 4;
+    if (outgoingHints.test(near)) score += 3;
     if (score > bestScore) {
       bestScore = score;
       bestIdx = idx;
@@ -369,7 +512,26 @@ export function pickAmount(candidates: AmountCandidate[], tLower: string): numbe
  * a greedy pattern has over-captured (e.g. "Amazon for your order" → "Amazon").
  */
 function trimAtPreposition(vendor: string): string {
-  return vendor.split(/\s+(?=(?:for|on|with|using|via|ending|was|is|has|and|from)\b)/i, 1)[0].trim();
+  // "of" ends a name only before an amount: "at BEST BUY of $799.00". As a
+  // plain word it is part of names like Bank of America.
+  // The capture stops at the "$", so the "of" is usually left last.
+  const v = vendor.replace(/\s+of(?:\s+(?=[$£€\d]).*|\s*)$/i, '');
+  const cut = /\s+(for|on|with|using|via|ending|was|is|has|and|from)\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = cut.exec(v)) !== null) {
+    // In a shouted name the small word belongs to it — SAVE ON FOODS, BED
+    // BATH AND BEYOND, TOYS FOR LESS — unless what follows it is plainly the
+    // bank's sentence carrying on ("SAFEWAY ON NOV 27", "TARGET ON YOUR
+    // CARD"). Cutting there turned Save-On-Foods into "Save".
+    const word = m[1];
+    const before = v.slice(0, m.index).split(/\s+/).pop() || '';
+    const next = (v.slice(m.index + m[0].length).trim().split(/\s+/, 1)[0] || '').toLowerCase();
+    const shouted = /^(?:ON|AND|FOR|WITH)$/.test(word) && /[A-Z]/.test(before) && !/[a-z]/.test(before);
+    const sentenceGoesOn = next === '' || /^(?:your|my|card|account|the|a|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|today|yesterday)/.test(next);
+    if (shouted && !sentenceGoesOn) continue;
+    return v.slice(0, m.index).trim();
+  }
+  return v.trim();
 }
 
 /**
@@ -402,7 +564,9 @@ function trimAtSentenceEnd(vendor: string): string {
   while ((match = boundary.exec(vendor)) !== null) {
     const before = vendor.slice(0, match.index);
     const lastWord = (before.split(/\s+/).pop() || '').replace(/[^A-Za-z0-9]/g, '');
-    if (lastWord.length > 2) return before.trim();
+    // A store number ends a sentence too: "SHOPPERS DRUG MART #23. Card
+    // ending 4410".
+    if (lastWord.length > 2 || /^\d+$/.test(lastWord)) return before.trim();
   }
   return vendor.trim();
 }
@@ -425,7 +589,7 @@ const VENDOR_TAIL_PHRASES = [
   'available balance', 'available credit', 'account balance', 'current balance',
   'remaining balance', 'balance is', 'balance now', 'credit limit',
   'card ending', 'ending in', 'transaction date', 'posted to', 'reference',
-  'ref:', 'not you', 'thank you', 'your balance', 'your available',
+  'ref:', 'not you', 'thank you', 'your balance', 'your available', 'amount:',
 ];
 
 function trimAtTailPhrase(vendor: string): string {
@@ -459,16 +623,24 @@ function trimAtTailPhrase(vendor: string): string {
  * shop.
  */
 function trimVendorTail(vendor: string): string {
-  const trimmed = trimAtTailPhrase(trimAtSentenceEnd(trimAtPreposition(vendor)));
+  const trimmed = trimAtTailPhrase(trimAtSentenceEnd(trimAtPreposition(vendor)))
+    // The bank's verdict, run on after the name: "at METRO PLUS approved",
+    // "to CITY OF CALGARY processed". Only as the LAST word, so a shop whose
+    // name merely contains one of them keeps it.
+    .replace(/\s+(?:approved|processed|completed|posted|authori[sz]ed|pending|amount)\s*[.!]?$/i, '');
   // A stop or comma left at the end is punctuation the sentence needed, not
   // part of the name.
   return trimmed.replace(/[\s.,;:]+$/, '').trim();
 }
 
-function extractVendorRaw(text: string, isRefund?: boolean): string {
+function extractVendorRaw(text: string, isRefund?: boolean): { name: string; guessed: boolean } {
   // Strip emoji/symbols so they don't break character-class patterns or act
   // as unexpected delimiters between merchant name and description text.
-  let t = stripEmoji(text);
+  // A title and a body arrive joined by a line break ("RBC Royal Bank\nA
+  // purchase of ..."). For reading the merchant that break ends a sentence;
+  // otherwise the title runs into the name, or a pattern that stops at the
+  // end of a sentence never finds one.
+  let t = stripEmoji(text.replace(/[ \t]*[\r\n]+\s*/g, '. ').replace(/([.:!?])\.\s/g, '$1 '));
 
   // Strip known bank name prefixes (e.g. "Wealthsimple", "TD", "BMO") from
   // the start of the notification so they don't interfere with vendor extraction.
@@ -526,13 +698,13 @@ function extractVendorRaw(text: string, isRefund?: boolean): string {
     const refundFromMatch = cleaned.match(
       /\bfrom\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)(?:\s*[.,]?\s*$)/i,
     );
-    if (refundFromMatch) return trimVendorTail(refundFromMatch[1].trim());
+    if (refundFromMatch) return { name: trimVendorTail(refundFromMatch[1].trim()), guessed: false };
 
     // Pattern R2: "refunded by VENDOR" / "credited by VENDOR"
     const refundByMatch = cleaned.match(
       /\b(?:refunded|credited)\s+by\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i,
     );
-    if (refundByMatch) return trimVendorTail(refundByMatch[1].trim());
+    if (refundByMatch) return { name: trimVendorTail(refundByMatch[1].trim()), guessed: false };
   }
 
   // Vendor character class used across patterns:
@@ -541,24 +713,28 @@ function extractVendorRaw(text: string, isRefund?: boolean): string {
 
   // ── Pattern 1: "... at VENDOR ..." ────────────────────────────────────────
   // Used by TD, RBC, BMO, CIBC, Scotiabank, Desjardins, and many others.
-  const atMatch = t.match(/\bat\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i);
-  if (atMatch) return trimVendorTail(atMatch[1].trim());
+  // An "at" followed by a clock time is when, not where: "Transaction at
+  // 14:22: $18.00 at ESSO" named the merchant "14".
+  const atMatch = t.match(
+    /\bat\s+(?!\d{1,2}(?::\d{2}|\s*[ap]\.?m\b))([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i,
+  );
+  if (atMatch) return { name: trimVendorTail(atMatch[1].trim()), guessed: false };
 
   // ── Pattern 2: "Merchant: VENDOR" / "Merchant - VENDOR" ───────────────────
   const merchantMatch = t.match(/\bmerchant\b[:\s-]+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i);
-  if (merchantMatch) return trimVendorTail(merchantMatch[1].trim());
+  if (merchantMatch) return { name: trimVendorTail(merchantMatch[1].trim()), guessed: false };
 
   // ── Pattern 3: "payment to VENDOR" / "paid to VENDOR" ────────────────────
   const paidToMatch = t.match(
     /\b(?:payment|paid)\s+to\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)(?=\s+(?:for|on|using|via|ending)\b|[.,]|$)/i,
   );
-  if (paidToMatch) return trimVendorTail(paidToMatch[1].trim());
+  if (paidToMatch) return { name: trimVendorTail(paidToMatch[1].trim()), guessed: false };
 
   // ── Pattern 4: "e-transfer / transfer to VENDOR" ─────────────────────────
   const transferMatch = t.match(
     /\b(?:e-?transfer|interac\s+e-?transfer|transfer)\b.*?\bto\b\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)(?=\s+(?:for|on|using|via|ending)\b|[.,]|$)/i,
   );
-  if (transferMatch) return trimVendorTail(transferMatch[1].trim());
+  if (transferMatch) return { name: trimVendorTail(transferMatch[1].trim()), guessed: false };
 
   // ── Pattern 5: "VENDOR [dash] you spend/spent/charged/paid/purchased …" ───
   // Handles Wealthsimple and any bank that leads with the merchant name.
@@ -567,21 +743,80 @@ function extractVendorRaw(text: string, isRefund?: boolean): string {
   //   "AMZN MKTP CA 🛍️ You spend $27.29 with your credit card."
   //   (emoji already stripped to a space by stripEmoji above)
   const beforeSpendingMatch = t.match(
-    /^([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)\s*[-–—]?\s*(?:you\s+)?(?:spend\b|spent\b|charg(?:e|ed)\b|paid\b|purchas(?:e|ed)\b|authorized\b)/i,
+    // The verb has to stand apart from the name — after a space, or after a
+    // dash with a space on one side. A dash joined on both sides is part of a
+    // word, and reading "Pre-authorized debit of $1,250.00 to CITY OF CALGARY"
+    // as the merchant "Pre" lost the real payee.
+    /(?:^|:\s+)([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)(?:\s+[-–—]?\s*|\s*[-–—]\s+)(?:you\s+)?(?:spend\b|spent\b|charg(?:e|ed)\b|paid\b|purchas(?:e|ed)\b|authorized\b)/i,
   );
   if (beforeSpendingMatch) {
     // Strip any trailing dash that bled into the capture group
+    // "Your subscription to DISNEY PLUS was charged $13.99": the merchant is
+    // what follows "to", not the whole phrase.
+    // Only the sentence the verb is in: "Purchase alert. Trader Joe's You
+    // spent" is Trader Joe's. A stop after one or two letters is an
+    // abbreviation (ST. HUBERT), not a sentence end.
+    const sentences = beforeSpendingMatch[1].split(/(?<=[A-Za-z0-9]{3})\.\s+/);
     const candidate = trimVendorTail(
-      beforeSpendingMatch[1].trim().replace(/\s*[-–—]+$/, '').trim(),
+      sentences[sentences.length - 1].trim().replace(/\s*[-–—]+$/, '').trim()
+        .replace(/^(?:your|my)\s+(?:[\w-]+\s+){0,2}?(?:to|from|at|with)\s+/i, ''),
     );
-    if (candidate.length >= 2) return candidate;
+    // "You paid $85.00 to ENMAX" offers "You" here. That is the sentence's
+    // subject, not a merchant, and taking it meant the alert was refused as
+    // boilerplate — a real bill payment lost. The payee comes later.
+    if (candidate.length >= 2 && !isCommonNounOnly(candidate) && !/^(?:you|your|my|we)\b/i.test(candidate)) {
+      return { name: candidate, guessed: false };
+    }
+  }
+
+  // ── Pattern 5b: "paid / sent NAME $X" ─────────────────────────────────────
+  // Venmo and friends name the person before the amount: "You paid Sarah Lee
+  // $40.00". Nothing above reads a name in that position.
+  const paidNameMatch = t.match(
+    /\b(?:paid|sent)\s+(?!you\b|your\b)([A-Za-z][A-Za-z0-9&'.\- ]{1,40}?)\s+(?:[A-Z]{1,3})?[$£€]\s?\d/i,
+  );
+  if (paidNameMatch) {
+    const candidate = trimVendorTail(paidNameMatch[1].trim());
+    if (candidate.length >= 2 && !isCommonNounOnly(candidate)) return { name: candidate, guessed: false };
   }
 
   // ── Pattern 6: "$X.XX at/from/to VENDOR" ─────────────────────────────────
   const afterAmountMatch = t.match(
-    /\$[\d,.]+\s+(?:at|from|to|@)\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i,
+    // A currency code may sit between the two: "$15.00 USD to Mike R."
+    /[$£€][\d,.]+\s+(?:(?:USD|CAD|EUR|GBP|AUD)\s+)?(?:at|from|to|@)\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i,
   );
-  if (afterAmountMatch) return trimVendorTail(afterAmountMatch[1].trim());
+  if (afterAmountMatch) {
+    const captured = afterAmountMatch[1].trim();
+    // "$12.34 to your card by SHELL CANADA": the merchant is after "by". With
+    // no "by", "to your TD Visa" is kept as read so the own-account check
+    // can recognise it.
+    const byName = /^(?:your|my)\b.*?\bby\s+(.+)$/i.exec(captured);
+    return { name: trimVendorTail(byName ? byName[1] : captured), guessed: false };
+  }
+
+  // ── Pattern 6b: "charged ... by VENDOR" ──────────────────────────────────
+  // "You were charged $10.99 by SPOTIFY", "Charge of $12.34 to your card by
+  // SHELL CANADA".
+  const byMatch = t.match(/[$£€][\d,.]+[^.]{0,40}?\bby\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60})/i);
+  if (byMatch) {
+    const candidate = trimVendorTail(byMatch[1].trim());
+    if (candidate.length >= 2 && !isCommonNounOnly(candidate)) return { name: candidate, guessed: false };
+  }
+
+  // ── Pattern 7: "VENDOR $X with CARD" ──────────────────────────────────────
+  // Google Wallet leads with the merchant and follows with the card:
+  // "Starbucks $6.45 with Mastercard ••4410", "Shell US$42.00 with Visa".
+  // The all-caps fallback below only rescued the shouting ones.
+  const walletMatch = t.match(
+    /(?:^|:\s+)([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)\s+(?:[A-Z]{1,3})?[$£€]\s?[\d,.]+\s+(?:with|on|using)\b/,
+  );
+  // A name, not a sentence: "FIZZ You made a recurring payment for $26.20
+  // with your credit card" is not a merchant called all of that.
+  const walletName = walletMatch?.[1].split(/(?<=[A-Za-z0-9]{3})\.\s+/).pop() ?? '';
+  if (walletMatch && !/\b(?:you|your|we|made|for|of|is|was)\b/i.test(walletName)) {
+    const candidate = trimVendorTail(walletName.trim());
+    if (candidate.length >= 2 && !isCommonNounOnly(candidate)) return { name: candidate, guessed: false };
+  }
 
   // ── Last resort: capitalized word sequence after an amount ────────────────
   // Reject matches that start with pronouns or prepositions — those indicate
@@ -593,7 +828,7 @@ function extractVendorRaw(text: string, isRefund?: boolean): string {
       candidate.length >= 2
       && !/^(?:with|from|on|using|via|by|through|for|and|the|a|an|your|my|our|you)\b/i.test(candidate)
     ) {
-      return candidate;
+      return { name: candidate, guessed: true };
     }
   }
 
@@ -614,14 +849,14 @@ function extractVendorRaw(text: string, isRefund?: boolean): string {
     // Pick the longest run
     capsRuns.sort((a, b) => b.length - a.length);
     const candidate = capsRuns[0];
-    if (!isCommonNounOnly(candidate)) return candidate;
+    if (!isCommonNounOnly(candidate)) return { name: candidate, guessed: true };
     // All-caps run was all common nouns — try shorter runs in case one is real
     for (let i = 1; i < capsRuns.length; i++) {
-      if (!isCommonNounOnly(capsRuns[i])) return capsRuns[i];
+      if (!isCommonNounOnly(capsRuns[i])) return { name: capsRuns[i], guessed: true };
     }
   }
 
-  return 'Unknown';
+  return { name: 'Unknown', guessed: true };
 }
 
 function cleanVendor(raw: string): string {
@@ -746,7 +981,7 @@ const NON_VENDOR_WORDS = new Set([
   // on-device model echoed its own prompt ("...or NONE if not a
   // purchase/payment") and "a purchase" passed isCommonNounOnly, because "a"
   // was a stopword but "purchase" was not. It reached the DB as a merchant.
-  'purchase', 'payment', 'transaction', 'charge', 'transfer',
+  'purchase', 'payment', 'transaction', 'charge', 'transfer', 'bill', 'bills',
   'subscribe', 'subscribed', 'unsubscribed',
   // cadence / billing words
   'subscription', 'monthly', 'weekly', 'daily', 'annual', 'yearly', 'biweekly',
@@ -844,6 +1079,13 @@ export function stripVendorNoise(display: string): string {
 
   for (let pass = 0; pass < 4; pass++) {
     const before = v;
+    // A store code that is a letter or two and then digits: "Costco
+    // Wholesale W538", "Shell C04021", "Target T-1234". Three digits at
+    // least, so a name like "Studio A1" or "Route 66" is left alone, and
+    // never the whole name.
+    v = v.replace(/^(.*\S)\s+[A-Za-z]{1,2}-?\d{3,}$/, '$1');
+    // Ahead of the dash rule below, which would otherwise read "-1234" as a
+    // branch name and leave "Target T".
 
     // A store number with the word that introduces it: "Walmart Store #3151".
     // Handled as one unit rather than stripping a trailing "Store" on its own,
@@ -922,7 +1164,16 @@ export function parseNotificationText(text: string): ParsedNotification {
     };
   }
 
-  const hasStop = STOP_PHRASES.some(p => tLower.includes(p));
+  // Stop phrases are looked for OUTSIDE the merchant's name. Wealthsimple
+  // writes "$5.00 at Portfolio Coffee" with no spending word, so a stop word
+  // in the name itself — Interest Bar, Statement Hair Studio — refused a real
+  // purchase. Everything from "at " to the end of that sentence is the place.
+  //
+  // And only in the sentence that holds the money. "TIM HORTONS $5.00 with
+  // Visa •••• 4321. Available credit is $4,201.33." is a purchase that quotes
+  // the balance afterwards; with no spending word in it, the balance alone
+  // refused it.
+  const hasStop = STOP_PHRASES.some(p => moneySentence(tLower).replace(MERCHANT_CLAUSE, ' ').includes(p));
   const hasStrongGo = GO_PHRASES.some(p => tLower.includes(p));
   const hasWeakGo = WEAK_GO_PHRASES.some(p => tLower.includes(p));
   const hasGo = hasStrongGo || hasWeakGo;
@@ -934,7 +1185,8 @@ export function parseNotificationText(text: string): ParsedNotification {
   const hasFailedCharge = FAILED_CHARGE_PHRASES.some(p => tLower.includes(p));
   const hasBillNotice = BILL_NOTICE_PHRASES.some(p => tLower.includes(p));
   const amountCandidates = findAllAmounts(t);
-  const hasDollarSign = /\$\d/.test(t);
+  // Pounds and euros read the same way: "£3.20 at Greggs" is a purchase.
+  const hasDollarSign = /[$£€]\s?\d/.test(t);
   // Read from the original text, not the lowercased copy: the symbols this
   // looks for have no case, but the three-letter codes are matched
   // case-insensitively anyway and the raw text is what the badge quotes back.
@@ -955,6 +1207,15 @@ export function parseNotificationText(text: string): ParsedNotification {
     };
   }
 
+  // ── Not yet ──
+  if (!hasRefund && FUTURE_CHARGE_PHRASES.some(p => tLower.includes(p)) && !MONEY_ALREADY_MOVED.test(tLower)) {
+    return {
+      isOutgoing: false,
+      recurrence: 'One-time',
+      rejectionReason: 'A reminder about a charge still to come \u2014 nothing has been spent yet',
+    };
+  }
+
   // ── The charge never happened ──
   // A declined card, a failed payment, a cancelled charge. The alert names a
   // merchant and an amount like any purchase does, and usually contains a
@@ -971,13 +1232,22 @@ export function parseNotificationText(text: string): ParsedNotification {
     };
   }
 
+  // ── Between the user's own accounts ──
+  if (!hasRefund && (ACCOUNT_TO_ACCOUNT.test(tLower) || TRANSFER_TO_OWN_ACCOUNT.test(tLower))) {
+    return {
+      isOutgoing: false,
+      recurrence: 'One-time',
+      rejectionReason: 'Money moved between your own accounts \u2014 nothing was spent',
+    };
+  }
+
   // ── Income detection (Interac e-Transfers, deposits, payroll) ──
   // Per product spec: only EXPENSE transactions are captured. Income,
   // deposits, e-Transfers received, payroll credits, etc. are explicitly
   // rejected so the user's expense tracking isn't polluted with money
   // flowing in. The notification pipeline logs the rejection so the user
   // can debug if needed, but no row is inserted.
-  if (hasIncome) {
+  if (hasIncome || INCOMING_E_TRANSFER.test(tLower)) {
     return {
       isOutgoing: false,
       recurrence: 'One-time',
@@ -1026,7 +1296,7 @@ export function parseNotificationText(text: string): ParsedNotification {
     return { isOutgoing: false, recurrence: 'One-time', rejectionReason: 'Amount not found' };
   }
 
-  const vendorRaw = extractVendorRaw(t, hasRefund);
+  const { name: vendorRaw, guessed: vendorGuessed } = extractVendorRaw(t, hasRefund);
   const cleanedVendor = cleanVendor(vendorRaw);
   // The name before the tidy-up is kept as an alias below: a rule taught
   // against the messy spelling ("Walmart Store", "Second Cup.") has to go on
@@ -1036,13 +1306,27 @@ export function parseNotificationText(text: string): ParsedNotification {
   const vendorDisplay = stripVendorNoise(untidyDisplay);
   const vendorKey = toVendorKey(cleanedVendor || 'unknown');
 
+  if (!hasRefund && OWN_ACCOUNT_VENDOR.test(vendorDisplay)) {
+    return {
+      isOutgoing: false,
+      recurrence: 'One-time',
+      rejectionReason: 'Money moved between your own accounts \u2014 nothing was spent',
+    };
+  }
+
   // ── Final vendor sanity check ──
   // If every word in the extracted vendor is a common noun ("You Got",
   // "Subscription Panic", "Transaction Alert", "Monthly Payment"), the
   // parser has picked up boilerplate instead of a real merchant name.
   // The pipeline will fall back to the on-device AI to re-extract; if the
   // AI also fails, this is rejected below with a clear reason.
-  if (isCommonNounOnly(vendorDisplay) || vendorDisplay === 'Unknown') {
+  // A name read from where the alert PUTS the merchant — after "at", before
+  // "You spent", after "Merchant:" — is a place by construction, even when
+  // every word of it is ordinary: NEW BALANCE is a shoe shop. The guard is for
+  // the fallbacks, which pick words out of the sentence itself.
+  // A pronoun is never a merchant, however it was read: "sent $50.00 to you".
+  const pronounOnly = /^(?:you|your|me|us|we|my|them)$/i.test(vendorDisplay.trim());
+  if (vendorDisplay === 'Unknown' || pronounOnly || (isCommonNounOnly(vendorDisplay) && vendorGuessed)) {
     log.warn(
       `[parser] Common-noun vendor rejected: "${vendorDisplay}" from text "${t.slice(0, 80)}..."`,
     );

@@ -464,6 +464,20 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   `STOP_PHRASES`, where a spending word in the same sentence still overrules
   them — some cards append the balance to a real purchase alert.
 
+- **Stop phrases are read in the sentence holding the money, outside the
+  merchant's name, on both sides.** Wealthsimple and Google Wallet write
+  purchases with no spending word ("$5.00 at Interest Bar", "TIM HORTONS
+  $5.00 with Visa. Available credit is $4,201.33."), so a stop word in the
+  merchant's name or in a later balance sentence refused a real purchase
+  outright. `moneySentence` and `MERCHANT_CLAUSE` in the parser are mirrored
+  in `NotificationListener.java` and pinned by `quietNonSpendingAlerts.test.ts`.
+  Three refusals deliberately live in the parser only: money between the
+  user's own accounts, a charge still to come (refused only when nothing says
+  money already moved), and an e-Transfer arriving. The listener announcing
+  those is the safe direction. `bankAlertCorpus.test.ts` (285 alerts) and
+  `bankAlertGenerator.test.ts` (4,500 generated) hold the parser to all of it,
+  and the generator also proves the listener never goes quiet on a purchase.
+
 - **A real charge cancels at most ONE projected occurrence, and it does so by
   resemblance rather than by an exact match.** The projection is a guess that a
   recurring charge is coming; once the charge lands, showing the guess too

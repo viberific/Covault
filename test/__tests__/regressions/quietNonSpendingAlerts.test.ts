@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseNotificationText } from '../../../app/lib/capture/deviceTransactionParser';
+import { parseNotificationText, moneySentence } from '../../../app/lib/capture/deviceTransactionParser';
 import { parseCaptureOutcomes, isCaptureProblem, describeCaptureOutcome } from '../../../app/lib/capture/captureOutcome';
 
 /**
@@ -78,7 +78,11 @@ const nativeSaysFailedCharge = (text: string) =>
 const nativeSaysInformationalOnly = (text: string) => {
   if (hasAny(text, phrasesIn(LISTENER_JAVA, 'BILL_NOTICE_PHRASES'))) return true;
   if (hasAny(text, phrasesIn(LISTENER_JAVA, 'REFUND_PHRASES'))) return false;
-  if (!hasAny(text, phrasesIn(LISTENER_JAVA, 'STOP_PHRASES'))) return false;
+  // Stop phrases count only in the sentence holding the money, and not in
+  // the merchant's name ("$5.00 at Interest Bar").
+  const clause = new RegExp(phrasesIn(LISTENER_JAVA, 'MERCHANT_CLAUSE')[0].replace(/\\\\/g, '\\'), 'g');
+  const scoped = moneySentence(normalize(text)).replace(clause, ' ');
+  if (!hasAny(scoped, phrasesIn(LISTENER_JAVA, 'STOP_PHRASES'))) return false;
   return (
     !hasAny(text, phrasesIn(LISTENER_JAVA, 'GO_PHRASES'))
     && !hasAny(text, phrasesIn(LISTENER_JAVA, 'WEAK_GO_PHRASES'))
@@ -111,6 +115,13 @@ const NOT_SPENDING = [
   'We have received your payment of $1,095.00. Thank you.',
   'Payment received: $1,095.00',
   'Thank you for your payment of $75.00',
+  // A reward paid into the account. It has a dollar sign and a "from", and no
+  // spending word, so it was captured as a $23.39 purchase from "The 1".
+  'You earned a reward! 🎁 You earned $23.39 from the 1% match this month. Find it in your chequing account.',
+  "You've earned $4.12 cash back this month",
+  'JOHN SMITH requested $40.00 from you via Interac e-Transfer',
+  'Your weekly summary: you spent $340.20',
+  'CRA deposit: $312.00 GST credit',
 ];
 
 /**
@@ -133,6 +144,14 @@ const REAL_PURCHASES = [
   // the user IT has been paid is refused.
   'Your bill payment of $142.30 to TELUS was completed',
   'Your recurring payment of $19.99 to SPOTIFY was processed',
+  // A purchase alert that also mentions what it earned. The spending word
+  // outranks the reward wording, so it is still a purchase.
+  'You spent $23.39 at THE CHOPPED LEAF. You earned 23 points',
+  // No spending word, a stop word only in the merchant's name or in a later
+  // sentence. The listener used to stay quiet about these; the parser now
+  // records them, so the listener must announce them.
+  'Wealthsimple $7.00 at Interest Bar',
+  'TIM HORTONS #4412 $5.00 with Visa •••• 4321. Available credit is $4,201.33.',
 ];
 
 describe('the mirrored lists', () => {
@@ -145,6 +164,18 @@ describe('the mirrored lists', () => {
 
   it.each(MIRRORED)('holds the same %s on both sides', (name) => {
     expect(phrasesIn(LISTENER_JAVA, name).sort()).toEqual(phrasesIn(PARSER_TS, name).sort());
+  });
+
+  it('looks for stop phrases in the same place as the parser', () => {
+    // Outside the merchant's name, and only in the sentence with the money.
+    const ts = /const MERCHANT_CLAUSE = \/(.*)\/g;/.exec(block(PARSER_TS, 'MERCHANT_CLAUSE'))?.[1];
+    const java = phrasesIn(LISTENER_JAVA, 'MERCHANT_CLAUSE')[0]?.replace(/\\\\/g, '\\');
+    expect(ts).toBeTruthy();
+    expect(java).toBe(ts);
+    const from = LISTENER_JAVA.indexOf('static boolean looksInformationalOnly(');
+    const body = LISTENER_JAVA.slice(from, LISTENER_JAVA.indexOf('\n    }', from));
+    expect(body).toContain('moneySentence(lower).replaceAll(MERCHANT_CLAUSE');
+    expect(block(LISTENER_JAVA, 'MONEY_SENTENCE')).toContain('static String moneySentence(String lower)');
   });
 
   it('matches them the way the parser does — lower-cased, whitespace collapsed', () => {
