@@ -1,0 +1,357 @@
+/**
+ * A few hundred simulated bank alerts, each with the outcome a person would
+ * expect: a purchase (amount and merchant), a refund, or nothing at all.
+ *
+ * Built while hardening the parser against real-world variety: Canadian, US
+ * and UK banks, wallets, peer-to-peer apps, and the alerts that look like
+ * spending and are not — rewards, deposits, transfers between the user's own
+ * accounts, reminders about charges still to come, money requests. Every
+ * entry was either a real failure first or a guard against one.
+ *
+ * Two directions, and they do not cost the same. A purchase refused here is
+ * a purchase lost: the parser's refusal is final, and nothing downstream gets
+ * a second look. A non-purchase accepted here lands in Review, where the user
+ * has to notice it and delete it.
+ *
+ * The merchant is compared with punctuation and case ignored, because what
+ * matters is that the same shop always arrives under the same key.
+ */
+import { describe, it, expect } from 'vitest';
+import { parseNotificationText } from '../deviceTransactionParser';
+
+type Expected = null | { a: number; v: string; r?: boolean };
+const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const GROUPS: Array<[string, Array<[string, Expected]>]> = [
+  ['Round one: common wordings from Canadian, US and UK banks', [
+    // ── Canadian big five ──
+    ['TD: A purchase of $45.67 was made at SHOPPERS DRUG MART #1234 on your TD Credit Card ending in 1234.', { a: 45.67, v: 'Shoppers Drug Mart' }],
+    ['TD Alert: You made a purchase of $12.99 at NETFLIX.COM with your card ending in 4321', { a: 12.99, v: 'NETFLIX.COM' }],
+    ['TD: Your TD Visa ending 9921 was used for $210.45 at COSTCO WHOLESALE W538', { a: 210.45, v: 'Costco Wholesale' }],
+    ['A transaction of $67.12 was made from RBC credit card 9141 at SECOND CUP.', { a: 67.12, v: 'Second Cup' }],
+    ['RBC Royal Bank: A purchase of $5.25 was made at TIM HORTONS #4412 on your Visa ending 1111.', { a: 5.25, v: 'Tim Hortons' }],
+    ['RBC: You spent $102.44 at SAFEWAY #8812. Available credit is $4,201.33.', { a: 102.44, v: 'Safeway' }],
+    ['BMO: A transaction of $18.75 was approved at MCDONALDS 40219 on card ending 5512', { a: 18.75, v: 'Mcdonalds' }],
+    ['BMO Mastercard: $64.10 purchase at PETRO-CANADA 98765', { a: 64.10, v: 'Petro-Canada' }],
+    ['CIBC: Purchase of $23.40 at LOBLAWS 1029 approved on your CIBC Aventura Visa Card', { a: 23.40, v: 'Loblaws' }],
+    ['CIBC Alert: Your debit card was used for a purchase of $8.99 at SPOTIFY.', { a: 8.99, v: 'Spotify' }],
+    ['Scotiabank: Purchase of $37.20 at SOBEYS #4433 on Scotia Momentum Visa ending 2233', { a: 37.20, v: 'Sobeys' }],
+    ['Scotia: You made a $15.00 purchase at UBER CANADA/UBERTRIP', { a: 15.00, v: 'Uber Canada/uberTrip' }],
+    ['Tangerine: Purchase of $54.21 at CANADIAN TIRE #123 was charged to your Money-Back Credit Card.', { a: 54.21, v: 'Canadian Tire' }],
+    ['Simplii Financial: Debit purchase of $14.30 at A&W #1123', { a: 14.30, v: 'A&W' }],
+    ['National Bank: Transaction of $76.00 at IGA EXTRA on your Mastercard ending 4410', { a: 76.00, v: 'IGA Extra' }],
+    ['Desjardins: Purchase of $33.10 at METRO PLUS approved', { a: 33.10, v: 'Metro Plus' }],
+    ['PC Financial: You spent $88.15 at REAL CANADIAN SUPERSTORE', { a: 88.15, v: 'Real Canadian Superstore' }],
+    ['EQ Bank: Card purchase of $19.99 at AMAZON.CA', { a: 19.99, v: 'AMAZON.CA' }],
+    ['Neo Financial: You spent $6.45 at STARBUCKS', { a: 6.45, v: 'Starbucks' }],
+    ['KOHO: You spent $22.10 at DOLLARAMA #1192', { a: 22.10, v: 'Dollarama' }],
+    ['Rogers Bank: Purchase of $41.00 at SHELL C04021 approved', { a: 41.00, v: 'Shell' }],
+    ['Triangle Mastercard: $129.99 at SPORT CHEK #312', { a: 129.99, v: 'Sport Chek' }],
+    ['AMEX: A charge of $250.00 was made at AIR CANADA on your Card ending 1005', { a: 250.00, v: 'Air Canada' }],
+    ['American Express: Your Card was charged $75.40 at THE KEG STEAKHOUSE', { a: 75.40, v: 'The Keg Steakhouse' }],
+    // ── Wealthsimple style ──
+    ['AMZN MKTP CA - You spent $36.64 with your credit card.', { a: 36.64, v: 'AMZN MKTP' }],
+    ['AMZN MKTP CA 🛍️ You spend $27.29 with your credit card.', { a: 27.29, v: 'AMZN MKTP' }],
+    ['Wealthsimple $12.34 at Tim Hortons', { a: 12.34, v: 'Tim Hortons' }],
+    ['STAPLES #462 You spent $1.85 with your Wealthsimple card', { a: 1.85, v: 'Staples' }],
+    ['TST* LA CARNITA - You spent $48.20 with your credit card.', { a: 48.20, v: 'La Carnita' }],
+    ['SQ *BLOOM CAFE You spent $7.50 with your card', { a: 7.50, v: 'Bloom Cafe' }],
+    // ── Google Wallet ──
+    ['STAPLES #462 CA$1.85 with Visa •••• 4321', { a: 1.85, v: 'Staples' }],
+    ['Starbucks $6.45 with Mastercard ••4410', { a: 6.45, v: 'Starbucks' }],
+    ['Shell US$42.00 with Visa •••• 1234', { a: 42.00, v: 'Shell' }],
+    // ── US banks ──
+    ['Chase: You made a $34.21 transaction with TARGET T-1234 on your Chase Freedom card', { a: 34.21, v: 'Target' }],
+    ['Chase Sapphire: A charge of $112.80 at DELTA AIR LINES was authorized on 11/27. Not you? Call us.', { a: 112.80, v: 'Delta Air Lines' }],
+    ['Bank of America: A purchase of $19.37 at WHOLE FOODS MARKET was made with your debit card', { a: 19.37, v: 'Whole Foods Market' }],
+    ['Wells Fargo: Card purchase $55.10 at HOME DEPOT 4412 on 11/27', { a: 55.10, v: 'Home Depot' }],
+    ['Citi Alert: A $72.00 transaction was made at BEST BUY 00011 on card ending in 8812', { a: 72.00, v: 'Best Buy' }],
+    ['Capital One: A purchase of $9.81 was made at CHIPOTLE 2231 on your Quicksilver card.', { a: 9.81, v: 'Chipotle' }],
+    ['Discover: A transaction of $14.00 at PANERA BREAD was charged to your account.', { a: 14.00, v: 'Panera Bread' }],
+    ['US Bank: Your debit card was charged $23.45 at WALGREENS #8812.', { a: 23.45, v: 'Walgreens' }],
+    ['PNC Alert: Debit card purchase of $31.20 at KROGER #445', { a: 31.20, v: 'Kroger' }],
+    ['Apple Card: You spent $4.99 at Apple Services.', { a: 4.99, v: 'Apple Services' }],
+    ['Chime: You spent $18.55 at Trader Joe\'s', { a: 18.55, v: "Trader Joe's" }],
+    ['Cash App: You paid $25.00 to Jordan Smith for dinner', { a: 25.00, v: 'Jordan Smith' }],
+    ['Venmo: You paid Sarah Lee $40.00', { a: 40.00, v: 'Sarah Lee' }],
+    ['PayPal: You sent $15.00 USD to Mike R.', { a: 15.00, v: 'Mike R' }],
+    ['PayPal: You paid $29.99 USD to Etsy Inc.', { a: 29.99, v: 'Etsy Inc' }],
+    ['Revolut: Paid £12.40 at Pret A Manger', { a: 12.40, v: 'Pret A Manger' }],
+    ['Monzo: £3.20 at Greggs', { a: 3.20, v: 'Greggs' }],
+    // ── e-Transfers and bill payments (outgoing, real) ──
+    ['Interac e-Transfer sent: $75.00 to Robert', { a: 75.00, v: 'Robert' }],
+    ['Your Interac e-Transfer of $120.00 to JANE DOE has been sent.', { a: 120.00, v: 'Jane Doe' }],
+    ['You paid $85.00 to ENMAX', { a: 85.00, v: 'ENMAX' }],
+    ['Your bill payment of $142.30 to TELUS was completed', { a: 142.30, v: 'TELUS' }],
+    ['Pre-authorized debit of $1,250.00 to CITY OF CALGARY processed', { a: 1250.00, v: 'City Of Calgary' }],
+    ['Your recurring payment of $19.99 to SPOTIFY was processed', { a: 19.99, v: 'Spotify' }],
+    ['FIZZ (TX. INCL.) You made a recurring payment for $26.20', { a: 26.20, v: 'Fizz' }],
+    ['ATM withdrawal of $100.00 at SCOTIABANK ATM 4412', { a: 100.00, v: 'Scotiabank ATM' }],
+    // ── amounts ──
+    ['You spent $1,234.56 at IKEA CALGARY', { a: 1234.56, v: 'IKEA Calgary' }],
+    ['Purchase of CAD 45.00 at WINNERS', { a: 45.00, v: 'Winners' }],
+    ['You spent $5 at 7-ELEVEN', { a: 5, v: '7-ELEVEN' }],
+    ['You spent $12.34 at Walmart. Available balance $923.12', { a: 12.34, v: 'Walmart' }],
+    ['Purchase: $40.00 at ESSO. Your available credit is now $1,960.00', { a: 40.00, v: 'Esso' }],
+    // ── refunds (money back, recorded as refund) ──
+    ['Refund of $14.23 from AMAZON.CA', { a: 14.23, v: 'AMAZON.CA', r: true }],
+    ['$57.74 will be refunded to your credit card from AMZN MKTP CA. Your refund may take 3-5 days.', { a: 57.74, v: 'AMZN MKTP', r: true }],
+    ['A refund of $30.00 from BEST BUY was credited to your account', { a: 30.00, v: 'Best Buy', r: true }],
+    // ── NOT spending ──
+    ['Your verification code is 482910. It expires in 10 minutes.', null],
+    ['TD: Use code 123456 to sign in. Never share this code.', null],
+    ['RBC: New sign-in to your account from a new device', null],
+    ['Your available balance is $2,481.55', null],
+    ['Low balance alert: your chequing account balance is $48.12', null],
+    ['Your account balance fell below $100.00', null],
+    ['Payroll deposit of $2,340.11 from ACME CORP', null],
+    ['Direct deposit of $1,800.00 has been deposited to your account', null],
+    ['You received $50.00 from JOHN SMITH via Interac e-Transfer', null],
+    ['JOHN SMITH sent you $50.00', null],
+    ['Interac e-Transfer: JANE DOE has sent you $120.00 and the money has been automatically deposited.', null],
+    ['Wealthsimple: Your deposit of $500.00 has arrived', null],
+    ['You earned a reward! 🎁 You earned $23.39 from the 1% match this month. Find it in your chequing account.', null],
+    ["You've earned $4.12 cash back this month", null],
+    ['Cash back of $12.50 has been applied to your account', null],
+    ['Your $25.00 cashback reward was deposited', null],
+    ['Congrats! You earned 500 Scene+ points worth $5.00', null],
+    ['Interest of $3.21 was paid to your savings account', null],
+    ['Dividend of $14.88 received from VFV', null],
+    ['Your February statement is ready. Minimum payment due $35.00 by Mar 3', null],
+    ['Reminder: your payment of $1,095.00 is due on Dec 3', null],
+    ["We've received your payment of $1095.00", null],
+    ['Payment received: $1,095.00. Thank you!', null],
+    ['Your purchase of $37.67 at NEWSHOSTING.COM was declined.', null],
+    ['BMO: A transaction of $210.00 at CANADIAN TIRE was declined due to insufficient funds', null],
+    ['Your payment of $89.99 to ROGERS failed', null],
+    ['Authorization hold of $150.00 at MARRIOTT HOTELS', null],
+    ['Authorized $50.00 at PETRO-CANADA', null],
+    ['Pending transaction of $75.00 at SHELL', null],
+    ['BTC is trading at $112,013.15, up 4.2% today', null],
+    ['ETH is down 5.06% in the last 24h', null],
+    ['Limited time offer: earn up to $300 when you open a new account!', null],
+    ['Your credit limit has been increased to $10,000.00', null],
+    ['Your card ending 4421 has been locked', null],
+    ['Your new card ending 4421 is on its way', null],
+    ['Your e-Transfer request for $40.00 to JOHN SMITH has been sent', null],
+    ['JOHN SMITH requested $40.00 from you via Interac e-Transfer', null],
+    ['Your Interac e-Transfer of $120.00 to JANE DOE was cancelled', null],
+    ['Transfer of $500.00 from Chequing to Savings completed', null],
+    ['You moved $200.00 from Savings to Chequing', null],
+    ['Your credit card payment of $500.00 is scheduled for Dec 1', null],
+    ['Your payment of $500.00 to your TD Visa was received', null],
+    ['Your bill of $82.10 from TELUS is ready', null],
+    ['Fraud alert: Did you make a $400.00 purchase at BEST BUY? Reply YES or NO.', { a: 400, v: 'Best Buy' }], // deliberately kept: losing a real purchase is worse
+    ['Your round-up of $0.66 was invested', null],
+    ['Your $50.00 Wealthsimple gift has arrived!', null],
+    ['Overdraft fee refunded: $5.00', null],
+    ['A cheque of $250.00 has been deposited', null],
+    ['Your mobile cheque deposit of $250.00 was accepted', null],
+    ['You got $20.00 from Alex on Cash App', null],
+    ['Alex paid you $20.00', null],
+    ['Sarah Lee paid you $40.00 for pizza', null],
+    ['Your portfolio is up $1,240.50 this week', null],
+    ['Rent of $1,800.00 is due tomorrow', null],
+    ['Your spending this week: $412.33 across 14 transactions', null],
+    ['You have spent $1,200.00 of your $1,500.00 budget this month', null],
+    ['Your weekly summary: you spent $340.20', null],
+  ]],
+  ['Round two: risky merchant names, times of day, amount formats, layouts', [
+    // merchant names that contain "dangerous" words
+    ['You spent $89.99 at NEW BALANCE #22', { a: 89.99, v: 'New Balance' }],
+    ['You spent $45.10 at TOTAL WINE & MORE', { a: 45.10, v: 'Total Wine & More' }],
+    ['Purchase of $33.00 at THE BAY #1123', { a: 33.00, v: 'The Bay' }],
+    ['You spent $64.20 at YOUR INDEPENDENT GROCER', { a: 64.20, v: 'Your Independent Grocer' }],
+    ['You spent $28.40 at SAVE ON FOODS #2231', { a: 28.40, v: 'Save On Foods' }],
+    ['You spent $5.25 at DUE NORTH COFFEE', { a: 5.25, v: 'Due North Coffee' }],
+    ['You spent $14.00 at CREDIT VALLEY PARKING', { a: 14.00, v: 'Credit Valley Parking' }],
+    ['Wealthsimple $8.50 at Balance Fitness', { a: 8.50, v: 'Balance Fitness' }],
+    ['You spent $12.00 at THE UPS STORE #422', { a: 12.00, v: 'The Ups Store' }],
+    ['You spent $7.80 at TOYS R US', { a: 7.80, v: 'Toys R Us' }],
+    ['You spent $19.99 at APPLE.COM/BILL', { a: 19.99, v: 'APPLE.COM/BILL' }],
+    ['You spent $3.75 at ST. HUBERT', { a: 3.75, v: 'St. Hubert' }],
+    ['You spent $9.40 at MR. SUB', { a: 9.40, v: 'Mr. Sub' }],
+    ['You spent $22.00 at 7-ELEVEN #33412', { a: 22.00, v: '7-ELEVEN' }],
+    ['You spent $15.30 at A&W RESTAURANT', { a: 15.30, v: 'A&W Restaurant' }],
+    ["You spent $11.20 at WENDY'S", { a: 11.20, v: "Wendy's" }],
+    ['You spent $6.10 at CAFÉ CRÈME', { a: 6.10, v: 'Café Crème' }],
+    ['You spent $250.00 at PAYMENT PLUS INSURANCE', { a: 250.00, v: 'Payment Plus Insurance' }],
+    // times / dates near the merchant
+    ['You spent $23.40 on Nov 27 at 3:42 PM at LOBLAWS', { a: 23.40, v: 'Loblaws' }],
+    ['Purchase of $12.50 at SUBWAY on 11/27 at 12:03', { a: 12.50, v: 'Subway' }],
+    ['On Nov 27, a purchase of $40.00 was made at SHELL', { a: 40.00, v: 'Shell' }],
+    ['Transaction at 14:22: $18.00 at ESSO', { a: 18.00, v: 'Esso' }],
+    // amount formats
+    ['You spent C$45.00 at WINNERS', { a: 45.00, v: 'Winners' }],
+    ['You spent CAD$45.00 at WINNERS', { a: 45.00, v: 'Winners' }],
+    ['You spent $ 45.00 at WINNERS', { a: 45.00, v: 'Winners' }],
+    ['Purchase: 23.45 CAD at METRO', { a: 23.45, v: 'Metro' }],
+    ['You spent $2,450.00 at LEON\'S FURNITURE', { a: 2450.00, v: "Leon's Furniture" }],
+    ['You spent $0.99 at GOOGLE *YOUTUBE', { a: 0.99, v: 'Youtube' }],
+    // case, layout
+    ['YOU SPENT $14.20 AT SAFEWAY', { a: 14.20, v: 'Safeway' }],
+    ['you spent $14.20 at safeway', { a: 14.20, v: 'Safeway' }],
+    ['TD\nPurchase alert\nYou spent $31.00 at SOBEYS', { a: 31.00, v: 'Sobeys' }],
+    ['Purchase alert\n$31.00 at SOBEYS\nCard ending 1234', { a: 31.00, v: 'Sobeys' }],
+    ['RBC Royal Bank\nA purchase of $9.99 was made at NETFLIX.COM', { a: 9.99, v: 'NETFLIX.COM' }],
+    // other real spending wordings
+    ['Interac Purchase of $12.00 at DOLLARAMA', { a: 12.00, v: 'Dollarama' }],
+    ['Large purchase alert: $1,500.00 at APPLE STORE', { a: 1500.00, v: 'Apple Store' }],
+    ['Online purchase of $59.99 at STEAMGAMES.COM', { a: 59.99, v: 'STEAMGAMES.COM' }],
+    ['Tap purchase $4.50 at STARBUCKS', { a: 4.50, v: 'Starbucks' }],
+    ['Bill payment to ENMAX ENERGY of $120.00 completed', { a: 120.00, v: 'Enmax Energy' }],
+    ['Money sent: $40.00 to John', { a: 40.00, v: 'John' }],
+    ['You sent $60.00 to Jane via Interac e-Transfer', { a: 60.00, v: 'Jane' }],
+    ['Your subscription to DISNEY PLUS was charged $13.99', { a: 13.99, v: 'Disney Plus' }],
+    ['Purchase of $45.00 (incl. tip) at JOEY RESTAURANTS', { a: 45.00, v: 'Joey Restaurants' }],
+    ['Debit purchase of $8.25 at TIM HORTONS, card ***1234', { a: 8.25, v: 'Tim Hortons' }],
+    ['You spent €12.00 at Cafe de Flore', { a: 12.00, v: 'Cafe De Flore' }],
+    ['You spent $43.20 at COSTCO GAS W538. You earned $0.43 cash back.', { a: 43.20, v: 'Costco Gas' }],
+    ['You spent $40.00 at SAFEWAY and got $20.00 cash back', { a: 40.00, v: 'Safeway' }],
+    ['Purchase of $3.99 at TIM HORTONS. Your round-up of $0.01 was invested.', { a: 3.99, v: 'Tim Hortons' }],
+    ['Purchase of $12.00 at X was reversed', { a: 12.00, v: 'X', r: true }],
+    ['Credit of $5.99 from SPOTIFY', { a: 5.99, v: 'Spotify', r: true }],
+    // not spending
+    ['Your Interac e-Transfer to JOHN SMITH for $50.00 has been deposited.', null],
+    ['Your autodeposit of $50.00 from JOHN SMITH is complete', null],
+    ['Your bill payment to ROGERS of $95.00 was unsuccessful', null],
+    ['Your payment of $95.00 to ROGERS is scheduled for Dec 1', null],
+    ['Your pre-authorized payment to NETFLIX of $16.49 will be processed tomorrow', null],
+    ['Upcoming payment: $16.49 to Netflix on Dec 3', null],
+    ['Your Netflix subscription renews on Dec 3 for $16.49', null],
+    ["You're close to your $5,000.00 credit limit", null],
+    ['Your card was added to Google Pay', null],
+    ['Transfer of $300.00 to your TFSA completed', null],
+    ['You transferred $1,000.00 to Savings', null],
+    ['Payment of $450.00 to your Visa card has been processed', null],
+    ['Your Visa payment of $300.00 from Chequing was successful', null],
+    ['Contribution of $500.00 to your RRSP was received', null],
+    ['Your purchase at BEST BUY of $799.00 has been posted. Earn 2x points this weekend!', { a: 799.00, v: 'Best Buy' }],
+    ['Your $20.00 gift card from Starbucks is ready', null],
+    ['You saved $3.20 on your groceries with PC Optimum', null],
+    ['Your bonus of $100.00 has been credited', null],
+    ['Your tax refund of $1,240.00 has been deposited', null],
+    ['CRA deposit: $312.00 GST credit', null],
+    ['Your loan payment of $412.00 is due Dec 5', null],
+    ['Your mortgage payment of $2,100.00 will be withdrawn on Dec 1', null],
+    ['Reminder: $16.49 will be charged by NETFLIX on Dec 3', null],
+    ['Wealthsimple: Your order to buy $500.00 of VFV was filled', null],
+    ['You bought $100.00 of Bitcoin', null],
+    ['Your recurring buy of $50.00 of ETH was completed', null],
+    ['A hold of $100.00 was placed by ENTERPRISE RENT-A-CAR', null],
+    ['Your purchase of $15.00 at UBER is pending', null],
+    ['Security alert: your password was changed', null],
+    ['Your e-Transfer of $40.00 to JOHN has expired', null],
+    ['Your e-Transfer of $40.00 to JOHN was declined by the recipient', null],
+    ['Your NSF fee of $45.00 has been charged', { a: 45.00, v: 'Nsf' }], // a fee IS spending; vendor accepted loosely
+  ]],
+  ['Round three: unusual layouts, receipts that mention the next charge, income in disguise', [
+    // receipts that mention the future — must still count
+    ['You were charged $10.99 by SPOTIFY. Your plan renews on Jan 3.', { a: 10.99, v: 'Spotify' }],
+    ['You spent $16.49 at NETFLIX.COM. Next payment is due Jan 3.', { a: 16.49, v: 'NETFLIX.COM' }],
+    ['Your payment of $95.00 to ROGERS was processed. Next bill will be charged on Jan 1.', { a: 95.00, v: 'Rogers' }],
+    // layouts
+    ['Debit Card Purchase - $12.34 - SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['Purchase | $12.34 | SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['Card transaction: SHELL CANADA, $12.34', { a: 12.34, v: 'Shell Canada' }],
+    ['SHELL CANADA: $12.34 purchase', { a: 12.34, v: 'Shell Canada' }],
+    ['Merchant: SHELL CANADA Amount: $12.34', { a: 12.34, v: 'Shell Canada' }],
+    ['Amount: $12.34 Merchant: SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['Charge of $12.34 to your card by SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['Purchase made with card ending in 1234 at SHELL CANADA for $12.34', { a: 12.34, v: 'Shell Canada' }],
+    ['$12.34 spent at SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['$12.34 purchase at SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['$12.34 charged at SHELL CANADA', { a: 12.34, v: 'Shell Canada' }],
+    ['Uber Eats — You spent $32.10 with your credit card.', { a: 32.10, v: 'Uber Eats' }],
+    ['Neo: Purchase approved - $8.00 at Starbucks', { a: 8.00, v: 'Starbucks' }],
+    ['Amex: Large Purchase Approved. $2,400.00 at FLIGHT CENTRE', { a: 2400.00, v: 'Flight Centre' }],
+    ['Apple Pay: $5.00 at Starbucks', { a: 5.00, v: 'Starbucks' }],
+    ['Your balance is $1,234.56 after a $12.00 purchase at LOBLAWS', { a: 12.00, v: 'Loblaws' }],
+    ['Purchase of $5.00 at A&W. Available balance: $1,234.56', { a: 5.00, v: 'A&W' }],
+    ['You spent $12.00 at SAFEWAY on your card ending 1234 on Nov 27', { a: 12.00, v: 'Safeway' }],
+    ['YOU SPENT $9.00 AT SUBWAY ON NOV 27', { a: 9.00, v: 'Subway' }],
+    ['YOU SPENT $9.00 AT BED BATH AND BEYOND', { a: 9.00, v: 'Bed Bath And Beyond' }],
+    ['You spent $9.00 at Bank of America ATM', { a: 9.00, v: 'Bank Of America ATM' }],
+    // merchants with risky words
+    ['You spent $55.00 at BUDGET RENT A CAR', { a: 55.00, v: 'Budget Rent A Car' }],
+    ['Wealthsimple $5.00 at Portfolio Coffee', { a: 5.00, v: 'Portfolio Coffee' }],
+    ['Wealthsimple $18.00 at Statement Hair Studio', { a: 18.00, v: 'Statement Hair Studio' }],
+    ['Wealthsimple $7.00 at Interest Bar', { a: 7.00, v: 'Interest Bar' }],
+    ['You spent $4.00 at DUE PROCESS COFFEE', { a: 4.00, v: 'Due Process Coffee' }],
+    // not spending
+    ['You have a new e-Transfer of $50.00 from JOHN SMITH', null],
+    ['JOHN SMITH sent $50.00 to you', null],
+    ['$50.00 from John Smith was deposited into your account', null],
+    ['Paycheque deposited: $2,100.00', null],
+    ['Cashback reward: $25.00', null],
+    ['Your $10.00 referral bonus is here!', null],
+    ['$1.00 temporary authorization at UBER', null],
+    ['Pending: $12.00 at HILTON HOTELS', null],
+    ['Your purchase protection claim of $120.00 was approved', null],
+    ['Your Interac e-Transfer from JOHN SMITH for $50.00 was accepted', null],
+    ['Your refund of $40.00 is on its way', null],
+    ['Heads up: a $16.49 charge from NETFLIX is coming up on Dec 3', null],
+  ]],
+  ['Holdout: written after the fixes, to check they generalise', [
+    ['Koho: You just spent $14.50 at Freshii', { a: 14.50, v: 'Freshii' }],
+    ['Tangerine Alert: A debit purchase of $63.18 was made at NO FRILLS #3321', { a: 63.18, v: 'No Frills' }],
+    ['Simplii: Your debit card ending in 7781 was used for $9.45 at SECOND CUP', { a: 9.45, v: 'Second Cup' }],
+    ['HSBC: Purchase approved $120.00 at THE BRICK', { a: 120.00, v: 'The Brick' }],
+    ['Desjardins\nCard purchase\n$44.20 at JEAN COUTU', { a: 44.20, v: 'Jean Coutu' }],
+    ['Capital One: Your $73.25 purchase at TARGET was approved', { a: 73.25, v: 'Target' }],
+    ['Citi: $18.40 at PANDA EXPRESS', { a: 18.40, v: 'Panda Express' }],
+    ['Wealthsimple Cash: Lyft 🚗 You spent $14.20 with your card.', { a: 14.20, v: 'Lyft' }],
+    ['MEC - You spent $230.00 with your credit card.', { a: 230.00, v: 'MEC' }],
+    ['You made a purchase of $5.99 at GOOGLE *Google One', { a: 5.99, v: 'Google One' }],
+    ['A charge of $34.00 at PP*EBAY was approved', { a: 34.00, v: 'Ebay' }],
+    ['Your Scotia card was used for $27.00 at WINNERS #221 on Nov 28 at 2:14 PM', { a: 27.00, v: 'Winners' }],
+    ['Purchase of $6.25 at TIM HORTONS. Available balance: $412.33. Not you? Call us.', { a: 6.25, v: 'Tim Hortons' }],
+    ['You paid $1,800.00 to LANDLORD JOHN via Interac e-Transfer', { a: 1800.00, v: 'Landlord John' }],
+    ['Bill paid: $64.00 to SHAW CABLE', { a: 64.00, v: 'Shaw Cable' }],
+    ['Interac e-Transfer of $25.00 sent to Mia', { a: 25.00, v: 'Mia' }],
+    ['You spent $22.50 at Earls Kitchen + Bar', { a: 22.50, v: 'Earls Kitchen' }],
+    ['You spent $15.00 at GOODLIFE FITNESS', { a: 15.00, v: 'Goodlife Fitness' }],
+    ['You spent $3.10 at CALGARY TRANSIT', { a: 3.10, v: 'Calgary Transit' }],
+    ['You spent $11.00 at CINEPLEX ENTERTAINMENT', { a: 11.00, v: 'Cineplex Entertainment' }],
+    // not spending
+    ['Your Tangerine savings earned $4.10 in interest this month', null],
+    ['Koho: Your paycheque of $1,920.00 arrived 2 days early', null],
+    ['Money in! Sam sent you $30.00', null],
+    ['Your e-Transfer to Mia for $25.00 was deposited', null],
+    ['Heads up: your account balance is $82.40', null],
+    ['Your new statement balance is $1,450.00', null],
+    ['Your autopay of $1,450.00 will be processed on Dec 2', null],
+    ['Your $5.00 bonus has been added to your account', null],
+    ['You received a refund of $0.00', null],
+    ['Your purchase of $40.00 at SHELL is pending', null],
+    ['Interac e-Transfer from Sam Lee: $30.00 deposited automatically', null],
+    ['Your RRSP contribution of $500.00 was received', null],
+    ['A transfer of $200.00 from your chequing account to your savings account was completed', null],
+    ['Your card was declined at UBER for $22.00', null],
+    ['Your weekly spending summary is ready: $340.20 spent', null],
+    ['Cash back alert: $3.40 has been added to your rewards balance', null],
+    ['Your Visa payment of $600.00 is scheduled for Dec 4', null],
+    ['Your recurring transfer of $100.00 to Savings ran today', null],
+    ['Bitcoin is up 3% — now $97,120.00', null],
+    ['Your card ending 1234 was used online. Was this you? Amount: $0.00', null],
+  ]],
+];
+
+describe.each(GROUPS)('%s', (_title, cases) => {
+  const purchases = cases.filter((c): c is [string, NonNullable<Expected>] => c[1] !== null);
+  const others = cases.filter(c => c[1] === null).map(c => c[0]);
+
+  it.each(purchases)('reads %s', (text, want) => {
+    const got = parseNotificationText(text);
+    expect(got.isOutgoing, got.rejectionReason).toBe(true);
+    expect(got.amount).toBe(want.a);
+    expect(key(got.vendorDisplay ?? '')).toBe(key(want.v));
+    expect(Boolean(got.isRefund)).toBe(Boolean(want.r));
+  });
+
+  if (others.length > 0) {
+    it.each(others)('refuses %s', (text) => {
+      expect(parseNotificationText(text).isOutgoing).toBe(false);
+    });
+  }
+});

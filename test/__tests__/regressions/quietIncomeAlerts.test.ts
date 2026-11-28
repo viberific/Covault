@@ -72,6 +72,10 @@ const NOT_EXPENSES = [
   'Your salary of $3,100.00 has been paid',
   'Robert sent you $75.00',
   'Transfer received — $500.00',
+  'Alex paid you $20.00',
+  'You got $20.00 from Alex on Cash App',
+  'Your e-Transfer to Mia for $25.00 was deposited',
+  'Your $50.00 Wealthsimple gift has arrived!',
 ];
 
 /**

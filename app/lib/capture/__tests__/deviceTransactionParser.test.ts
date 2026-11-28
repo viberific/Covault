@@ -67,9 +67,11 @@ describe('deviceTransactionParser', () => {
   it('rejects "You Got" boilerplate via isCommonNounOnly guard', () => {
     // Production false positive: all-caps "YOU GOT $282.00" used to extract
     // "You Got" as a vendor. The new isCommonNounOnly guard rejects it.
+    // "You got $" now reads as money coming in, which refuses it before the
+    // vendor guard is reached; either refusal is correct.
     const result = parseNotificationText('YOU GOT $282.00');
     expect(result.isOutgoing).toBe(false);
-    expect(result.rejectionReason).toMatch(/boilerplate|No vendor/i);
+    expect(result.rejectionReason).toMatch(/boilerplate|No vendor|Income/i);
   });
 
   it('rejects direct deposit notifications', () => {

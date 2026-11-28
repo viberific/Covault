@@ -13,7 +13,7 @@
  * that tightening it does not quietly break the cases it is actually for.
  */
 import { describe, it, expect } from 'vitest';
-import { fuzzyVendorMatch } from '../../../app/lib/vendors/formatVendorName';
+import { fuzzyVendorMatch, leadWordsAgree } from '../../../app/lib/vendors/formatVendorName';
 
 describe('fuzzyVendorMatch — two businesses of the same kind are not one business', () => {
   it.each([
@@ -33,6 +33,14 @@ describe('fuzzyVendorMatch — two businesses of the same kind are not one busin
     // The one that gives the game away: nothing about these is the same
     // business, and a shared first word is not enough on its own.
     expect(fuzzyVendorMatch('Calgary Co-op', 'Calgary Public Library')).toBe(false);
+  });
+
+  it('does not treat "The" as a name', () => {
+    // A reward alert parsed to "The 1", and the word "the" alone was enough
+    // to adopt a remembered restaurant's name and budget.
+    expect(fuzzyVendorMatch('The 1', 'The Chopped Leaf')).toBe(false);
+    expect(leadWordsAgree('The 1', 'The Chopped Leaf')).toBe(false);
+    expect(fuzzyVendorMatch('The Keg', 'The Bay')).toBe(false);
   });
 
   it('does not let a short name swallow a longer unrelated one', () => {

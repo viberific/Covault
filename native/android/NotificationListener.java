@@ -536,7 +536,8 @@ public class NotificationListener extends NotificationListenerService {
         "deutsche bank", "commerzbank", "sparkasse", "volksbank", "postbank",
         "comdirect", "ing", "abn amro", "rabobank", "bunq", "kbc", "belfius",
         "bnp paribas", "societe generale", "credit agricole", "credit mutuel",
-        "caisse epargne", "caisse d epargne", "boursorama", "bbva", "caixabank", "sabadell", "bankinter",
+        "caisse epargne", "caisse d epargne", "boursorama", "bbva", "caixabank", "sabadell",
+        "bankinter",
         "unicredit", "intesa", "fineco", "nordea", "danske bank", "swedbank",
         "handelsbanken", "dnb", "sparebank", "erste bank", "raiffeisen", "postfinance",
         "ubs", "mbank", "pko", "pekao", "wise", "klarna", "n26"
@@ -712,6 +713,9 @@ public class NotificationListener extends NotificationListenerService {
         "deposit received", "deposited the funds", "direct deposit",
         "has been deposited", "have been deposited", "automatically deposited",
         "auto-deposit", "autodeposit", "payroll", "salary",
+        " paid you ", "you got $", "has arrived", "have arrived",
+        "you got ca$", "you got us$",
+        "was deposited", "were deposited",
     };
     // INCOME_PHRASES_END
 
@@ -768,6 +772,7 @@ public class NotificationListener extends NotificationListenerService {
         "did not go through", "unable to process", "do not honour", "do not honor",
         "was cancelled", "was canceled", "has been cancelled", "has been canceled",
         "payment returned", "returned unpaid",
+        "has expired", "was not accepted",
     };
     // FAILED_CHARGE_PHRASES_END
 
@@ -798,24 +803,64 @@ public class NotificationListener extends NotificationListenerService {
      * keeps this quiet verdict off. The three lists are mirrored from the
      * parser and pinned by quietNonSpendingAlerts.test.ts.
      */
+    // "at <merchant>" to the end of its sentence; see MERCHANT_CLAUSE in the
+    // parser. Kept identical by quietNonSpendingAlerts.test.ts.
+    // MERCHANT_CLAUSE_BEGIN
+    private static final String MERCHANT_CLAUSE = "\\b(?:at|merchant:) [^.]*";
+    // MERCHANT_CLAUSE_END
+
+    /**
+     * The sentence holding the first amount; the whole text when there is
+     * none. Stop phrases count only there, as in the parser: a purchase that
+     * quotes the balance in a later sentence is still a purchase.
+     */
+    // MONEY_SENTENCE_BEGIN
+    static String moneySentence(String lower) {
+        int at = -1;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (c == '$' || c == '\u00A3' || c == '\u20AC') { at = i; break; }
+        }
+        if (at < 0) return lower;
+        int start = 0;
+        for (int i = 0; i + 1 < at; i++) {
+            if (".!?".indexOf(lower.charAt(i)) >= 0 && lower.charAt(i + 1) == ' ') start = i + 2;
+        }
+        int end = lower.length();
+        for (int i = at; i + 1 < lower.length(); i++) {
+            if (".!?".indexOf(lower.charAt(i)) >= 0 && lower.charAt(i + 1) == ' ') { end = i + 1; break; }
+        }
+        return lower.substring(start, end);
+    }
+    // MONEY_SENTENCE_END
+
     // STOP_PHRASES_BEGIN
     private static final String[] STOP_PHRASES = {
-        "verification code", "security code", "otp", "passcode", "2fa", "password", "login", "signed in", "new device",
+        "verification code", "security code", "otp", "passcode", "2fa", "password", "login",
+        "signed in", "new device",
         "statement", "e-statement", "payment due", "due date",
         "account balance", "available balance", "current balance", "balance is",
-        "deposit", "payroll", "salary", "interest", "dividend", "e-transfer received", "etransfer received", "transfer received", "money received",
+        "deposit", "payroll", "salary", "interest", "dividend", "e-transfer received",
+        "etransfer received", "transfer received", "money received",
         "available credit", "credit limit",
+        "earned a reward", "you earned", "you've earned", "youve earned", "you have earned",
+        "requested", "request for", "money request", "cash back", "cash-back", "round-up",
+        "roundup", "invested", "portfolio",
+        "you saved", "order to buy", "order to sell", "recurring buy", "you bought $", "was filled",
+        "order filled",
     };
     // STOP_PHRASES_END
 
     // GO_PHRASES_BEGIN
     private static final String[] GO_PHRASES = {
-        "spend", "spent", "purchase", "purchased", "debit", "debit purchase", "pos", "tap", "tapped", "charged", "charge",
+        "spend", "spent", "purchase", "purchased", "debit", "debit purchase", "pos ", "pos:", "tap",
+        "tapped", "charged", "charge",
         "payment", "bill payment", "bill paid", "paid", "payment to",
         "transfer to", "sent to", "e-transfer sent", "etransfer sent", "interac e-transfer sent",
         "cost", "costs", "pre-authorized debit", "preauthorized debit",
         "approved",
         "withdrawal", "atm withdrawal",
+        "with visa", "with mastercard", "with amex", "with debit",
     };
     // GO_PHRASES_END
 
@@ -847,6 +892,8 @@ public class NotificationListener extends NotificationListenerService {
         "e-statement", "estatement", "payment reminder",
         "received your payment", "payment received", "payment has been received",
         "payment was received", "thank you for your payment",
+        "your bill of", "bill is ready", "bill is available", "weekly summary", "monthly summary",
+        "spending summary", "your spending this", "budget this", "your budget",
     };
     // BILL_NOTICE_PHRASES_END
 
@@ -874,6 +921,8 @@ public class NotificationListener extends NotificationListenerService {
         "authorization hold", "pre-authorization", "preauthorization",
         "temporary hold", "hold placed", "pending transaction",
         "authorization pending", "pending charge", "pending purchase",
+        "a hold of", "hold of $", "placed a hold", "is pending",
+        "temporary authorization", "pending:",
     };
     // PRE_AUTH_PHRASES_END
 
@@ -937,7 +986,9 @@ public class NotificationListener extends NotificationListenerService {
         String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
         if (containsAny(lower, BILL_NOTICE_PHRASES)) return true;
         if (containsAny(lower, REFUND_PHRASES)) return false;
-        if (!containsAny(lower, STOP_PHRASES)) return false;
+        // Stop phrases count only outside the merchant's name, as in the
+        // parser: "$5.00 at Portfolio Coffee" is a purchase.
+        if (!containsAny(moneySentence(lower).replaceAll(MERCHANT_CLAUSE, " "), STOP_PHRASES)) return false;
         return !containsAny(lower, GO_PHRASES) && !containsAny(lower, WEAK_GO_PHRASES);
     }
 

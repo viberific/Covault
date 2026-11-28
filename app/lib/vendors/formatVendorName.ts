@@ -77,15 +77,22 @@ function vendorTokens(vendor: string): string[] {
 }
 
 /**
- * The tokens that carry any identity: everything but store numbers and
- * one- or two-letter fragments ("ca", "us", "st", a stray initial).
+ * The tokens that carry any identity: everything but store numbers, one- or
+ * two-letter fragments ("ca", "us", "st", a stray initial) and the article
+ * "the".
+ *
+ * "The" was being read as a name. A reward alert parsed to the vendor "The 1",
+ * which reduced to the single word "the" — and that matched every remembered
+ * merchant starting with it, so the capture arrived in Review as "The Chopped
+ * Leaf" with that restaurant's budget. Dropping it also lets "The Keg" and
+ * "Keg Steakhouse" agree on the word that actually names them.
  *
  * Falls back to the raw tokens when stripping would leave nothing, so a
  * merchant whose whole name is a number ("7 11") is still comparable.
  */
 function identifyingTokens(vendor: string): string[] {
   const all = vendorTokens(vendor);
-  const kept = all.filter(t => !/^\d+$/.test(t) && t.length > 2);
+  const kept = all.filter(t => !/^\d+$/.test(t) && t.length > 2 && t !== 'the');
   return kept.length > 0 ? kept : all;
 }
 
