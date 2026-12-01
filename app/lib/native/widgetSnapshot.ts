@@ -52,6 +52,11 @@ export interface WidgetSnapshot {
   totalSpent: number;
   /** May be negative; the widget must render that, not clamp it. */
   remaining: number;
+  /**
+   * The household's monthly income, as the balance is worked out from it —
+   * partner's included, and the starter figure when none has been set. It is
+   * what "remaining" goes back to when a new month starts with the app shut.
+   */
   income: number;
   /** The app's own theme setting. Null means follow the system. */
   theme: 'light' | 'dark' | null;
@@ -114,6 +119,7 @@ export interface BuildWidgetSnapshotArgs {
   currentMonthTransactions: Transaction[];
   /** From useDashboardTotals — already includes projected spending. */
   remaining: number;
+  /** The household income the balance is worked out from — see WidgetSnapshot.income. */
   income: number;
   theme: 'light' | 'dark' | null;
   /** Captures awaiting review — countAwaitingReview over ALL transactions. */
@@ -233,17 +239,54 @@ function buildRecent(
 }
 
 /**
+ * Carry a snapshot into the month it is now, for a widget the app has not
+ * written to since the month changed.
+ *
+ * It used to be replaced with a blank month, which threw away three things
+ * that are still true on the 1st: the theme the user chose (so the widget
+ * flipped to the phone's own light or dark), the captures still waiting in
+ * Review (so the badge vanished), and the income the balance starts from (so
+ * the widget said $0 left on the one day the answer is the whole month). And
+ * because the blank month was stamped with the moment it was drawn, every
+ * purchase captured since midnight was ignored until the app was opened.
+ *
+ * Spending, slices and the per-category lists start empty, and the balance
+ * starts from the income. `updatedAtMs` is kept, so the new month's captures
+ * that came in after the app last wrote still count.
+ *
+ * Recurring charges due in the new month are NOT here: the app works those
+ * out, and the widget shows them the next time it is opened.
+ */
+export function rollWidgetSnapshotToMonth(
+  snapshot: WidgetSnapshot,
+  monthKey: string,
+): WidgetSnapshot {
+  if (!monthKey || snapshot.monthKey === monthKey) return snapshot;
+  return {
+    ...snapshot,
+    monthKey,
+    monthLabel: monthLabelFromKey(monthKey),
+    totalSpent: 0,
+    remaining: Number(snapshot.income) || 0,
+    slices: [],
+    recent: {},
+  };
+}
+
+/**
  * Fold optimistic native deltas into the snapshot for rendering.
  *
- * Two rules, and both matter:
+ * Three rules, and all of them matter:
  *
  *   - Only deltas newer than the snapshot count. The snapshot is authoritative,
  *     so anything it already accounts for must not be added again. This is what
  *     makes drift self-healing: the moment the app writes a fresh snapshot,
  *     every optimistic guess before it is discarded, including ones the JS
  *     pipeline went on to reject or dedup.
- *   - Only deltas from the rendered month count. A purchase captured at 00:05
- *     on the 1st must not be added to December's donut.
+ *   - Only deltas from the rendered month add to the money. A purchase
+ *     captured at 00:05 on the 1st must not be added to December's donut.
+ *   - The review badge counts deltas from any month. Review is not a monthly
+ *     list: a purchase from the 30th still waits there on the 1st.
  *
  * The Java side mirrors this; the tests here are the specification.
  */
@@ -252,10 +295,12 @@ export function mergeWidgetDeltas(
   deltas: WidgetDelta[],
   monthKeyOf: (atMs: number) => string,
 ): WidgetSnapshot {
-  const applicable = deltas.filter(
-    (d) => d.atMs > snapshot.updatedAtMs && monthKeyOf(d.atMs) === snapshot.monthKey,
-  );
-  if (applicable.length === 0) return snapshot;
+  const newer = deltas.filter((d) => d.atMs > snapshot.updatedAtMs && (Number(d.amount) || 0) > 0);
+  // Default true: a delta with no verdict is one the native side couldn't
+  // classify, and the badge errs high rather than low.
+  const pendingAdded = newer.filter((d) => d.pending !== false).length;
+  const applicable = newer.filter((d) => monthKeyOf(d.atMs) === snapshot.monthKey);
+  if (applicable.length === 0 && pendingAdded === 0) return snapshot;
 
   const amounts = new Map<string, number>();
   const colors = new Map<string, string>();
@@ -265,16 +310,11 @@ export function mergeWidgetDeltas(
   }
 
   let totalSpent = snapshot.totalSpent;
-  let pendingReview = snapshot.pendingReview;
   for (const d of applicable) {
     const amount = Number(d.amount) || 0;
-    if (amount === 0) continue;
     const name = d.category || 'Other';
     amounts.set(name, (amounts.get(name) || 0) + amount);
     totalSpent += amount;
-    // Default true: a delta with no verdict is one the native side couldn't
-    // classify, and the badge errs high rather than low.
-    if (d.pending !== false) pendingReview += 1;
   }
 
   const slices: WidgetSlice[] = Array.from(amounts.entries())
@@ -292,6 +332,6 @@ export function mergeWidgetDeltas(
     // Every dollar spent is a dollar not remaining.
     remaining: snapshot.remaining - (totalSpent - snapshot.totalSpent),
     slices,
-    pendingReview,
+    pendingReview: snapshot.pendingReview + pendingAdded,
   };
 }
