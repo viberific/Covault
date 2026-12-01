@@ -164,20 +164,25 @@ final class WidgetDeltaStore {
                 if (d == null) continue;
                 long atMs = d.optLong("atMs", 0);
                 if (atMs <= snapshotAt) continue;
-                if (!monthKey.equals(monthKeyOf(atMs))) continue;
 
                 double amount = d.optDouble("amount", 0);
                 if (amount <= 0) continue;
+
+                // Review is not a monthly list, so the badge counts a capture
+                // from any month: one from the 30th still waits there on the
+                // 1st. Absent means the delta predates this field — count it,
+                // since the badge errs high rather than low.
+                if (d.optBoolean("pending", true)) pendingAdded++;
+
+                // The money, though, belongs to the month it was spent in.
+                if (!monthKey.equals(monthKeyOf(atMs))) continue;
                 String category = d.optString("category", "Other");
 
                 added += amount;
-                // Absent means the delta predates this field — count it, since
-                // the badge errs high rather than low.
-                if (d.optBoolean("pending", true)) pendingAdded++;
                 slices = addToSlice(slices, category, amount);
             }
 
-            if (added == 0) return snapshot;
+            if (added == 0 && pendingAdded == 0) return snapshot;
 
             JSONObject merged = new JSONObject(snapshot.toString());
             merged.put("totalSpent", totalSpent + added);
@@ -218,6 +223,35 @@ final class WidgetDeltaStore {
         java.util.Collections.sort(list, (a, b) ->
             Double.compare(b.optDouble("amount", 0), a.optDouble("amount", 0)));
         return new JSONArray(list);
+    }
+
+    /**
+     * Carry a snapshot into the month it is now, for a widget the app has not
+     * written to since the month changed. Mirrors rollWidgetSnapshotToMonth in
+     * app/lib/native/widgetSnapshot.ts, whose tests are the specification.
+     *
+     * Spending, slices and the per-category lists start empty and the balance
+     * starts from the income. Everything else — the theme, the review count,
+     * and above all `updatedAtMs` — is kept, so the captures since the app
+     * last wrote are still merged on top. Call this BEFORE mergeInto: merged
+     * the other way round, the new month's captures were filtered out against
+     * the old month's key and the widget sat at nothing until the app opened.
+     */
+    static JSONObject rollToMonth(JSONObject snapshot, String monthKey, String monthLabel) {
+        if (snapshot == null) return null;
+        if (monthKey.equals(snapshot.optString("monthKey", ""))) return snapshot;
+        try {
+            JSONObject rolled = new JSONObject(snapshot.toString());
+            rolled.put("monthKey", monthKey);
+            rolled.put("monthLabel", monthLabel);
+            rolled.put("totalSpent", 0);
+            rolled.put("remaining", snapshot.optDouble("income", 0));
+            rolled.put("slices", new JSONArray());
+            rolled.put("recent", new JSONObject());
+            return rolled;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** Local-time "YYYY-MM", matching getLocalMonthKey in lib/dateUtils.ts. */

@@ -3,6 +3,7 @@ import {
   buildWidgetSnapshot,
   mergeWidgetDeltas,
   monthLabelFromKey,
+  rollWidgetSnapshotToMonth,
   type WidgetSnapshot,
 } from '../widgetSnapshot';
 import type { BudgetCategory, Transaction } from '../../../types';
@@ -175,10 +176,24 @@ describe('mergeWidgetDeltas', () => {
     // A purchase captured at 00:05 on the 1st must not land on last month's donut.
     const merged = mergeWidgetDeltas(
       snapshot,
-      [{ amount: 30, category: 'Transport', atMs: 9_500_000 }],
+      [{ amount: 30, category: 'Transport', atMs: 9_500_000, pending: false }],
       julyMonth,
     );
     expect(merged).toBe(snapshot);
+  });
+
+  it('counts a waiting capture from another month on the review badge, but not in the money', () => {
+    // Review is not a monthly list: a purchase from the 31st still waits there
+    // on the 1st, so the badge must still count it.
+    const merged = mergeWidgetDeltas(
+      snapshot,
+      [{ amount: 30, category: 'Transport', atMs: 9_500_000, pending: true }],
+      julyMonth,
+    );
+    expect(merged.pendingReview).toBe(1);
+    expect(merged.totalSpent).toBe(25);
+    expect(merged.remaining).toBe(1000);
+    expect(merged.slices.map((s) => [s.name, s.amount])).toEqual([['Groceries', 25]]);
   });
 
   it('returns the snapshot untouched when there are no deltas', () => {
@@ -288,5 +303,59 @@ describe('buildWidgetSnapshot — recent purchases per category', () => {
       ],
     });
     expect(snap.recent.Groceries.map((r) => r.vendor)).toEqual(['Bought']);
+  });
+});
+
+/**
+ * The widget on the 1st, before the app has been opened in the new month.
+ *
+ * It used to go blank: $0 left, no review badge, the phone's theme instead of
+ * the app's, and every purchase since midnight ignored until the app opened.
+ */
+describe('rollWidgetSnapshotToMonth', () => {
+  const july: WidgetSnapshot = {
+    ...buildWidgetSnapshot({
+      ...base,
+      currentMonthTransactions: [tx({ amount: 400, vendor: 'Costco', date: '2026-07-20' })],
+      remaining: 600,
+      income: 5000,
+      pendingReview: 2,
+    }),
+  };
+
+  it('starts the new month from the income, keeping the theme and the review badge', () => {
+    const august = rollWidgetSnapshotToMonth(july, '2026-08');
+    expect(august).toMatchObject({
+      monthKey: '2026-08',
+      monthLabel: 'August',
+      totalSpent: 0,
+      remaining: 5000,
+      slices: [],
+      recent: {},
+      theme: 'dark',
+      pendingReview: 2,
+      updatedAtMs: 1_000_000,
+    });
+  });
+
+  it('leaves a snapshot for the month it already describes alone', () => {
+    expect(rollWidgetSnapshotToMonth(july, '2026-07').remaining).toBe(600);
+    expect(rollWidgetSnapshotToMonth(july, '2026-07').totalSpent).toBe(400);
+  });
+
+  it('lets a purchase captured after midnight on the 1st show on the new month', () => {
+    // Rolled first, then merged — the order the native widget now uses.
+    const august = mergeWidgetDeltas(
+      rollWidgetSnapshotToMonth(july, '2026-08'),
+      [
+        { amount: 12.5, category: 'Groceries', atMs: 9_100_000, pending: false },
+        // Still July: belongs to the month that has ended, not this one.
+        { amount: 99, category: 'Leisure', atMs: 2_000_000, pending: false },
+      ],
+      julyMonth,
+    );
+    expect(august.totalSpent).toBe(12.5);
+    expect(august.remaining).toBe(4987.5);
+    expect(august.slices.map((s) => [s.name, s.amount])).toEqual([['Groceries', 12.5]]);
   });
 });

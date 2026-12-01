@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Bundle;
@@ -33,6 +34,9 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
     private static final String ACTION_FOCUS = "com.covault.app.WIDGET_FOCUS";
     private static final String EXTRA_FOCUS = "focus";
     private static final String FOCUS_PREF = "widget_focus";
+    private static final String PREFS = "covault_prefs";
+    /** The last size each widget was given, per orientation. See bitmapSpec. */
+    private static final String SIZE_PREF = "widget_size";
 
     /**
      * RemoteViews cross a Binder transaction with a hard size ceiling (~1MB in
@@ -101,6 +105,22 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
                 Log.w(TAG, "focus animation failed", e);
                 if (pending != null) pending.finish();
             }
+        }
+    }
+
+    @Override
+    public void onDeleted(Context context, int[] appWidgetIds) {
+        // A removed widget's remembered size is of no use to the next one,
+        // which is given a fresh id.
+        try {
+            SharedPreferences.Editor editor = context.getSharedPreferences(PREFS, 0).edit();
+            for (int id : appWidgetIds) {
+                editor.remove(SIZE_PREF + "_" + id + "_port");
+                editor.remove(SIZE_PREF + "_" + id + "_land");
+            }
+            editor.apply();
+        } catch (Exception e) {
+            Log.w(TAG, "could not forget widget sizes", e);
         }
     }
 
@@ -306,7 +326,7 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
         try {
             JSONObject snapshot = WidgetDeltaStore.readSnapshot(context);
             if (snapshot == null) return null;
-            return staleMonthGuard(WidgetDeltaStore.mergeIntoExcludingLatest(context, snapshot));
+            return WidgetDeltaStore.mergeIntoExcludingLatest(context, rollToThisMonth(snapshot));
         } catch (Exception e) {
             return null;
         }
@@ -593,7 +613,7 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
     private static JSONObject currentSnapshot(Context context) {
         JSONObject snapshot = WidgetDeltaStore.readSnapshot(context);
         if (snapshot != null) {
-            snapshot = staleMonthGuard(WidgetDeltaStore.mergeInto(context, snapshot));
+            snapshot = WidgetDeltaStore.mergeInto(context, rollToThisMonth(snapshot));
         }
         if (snapshot == null) {
             // Never opened, or the stored JSON is unreadable. An empty month
@@ -709,16 +729,29 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
         }
     }
 
+    private static final String[] MONTH_NAMES = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    };
+
     /**
-     * If the snapshot describes a month that has since ended, show an empty new
-     * month rather than last month's figures under this month's name.
+     * If the snapshot describes a month that has since ended, carry it into
+     * this one rather than show last month's figures under this month's name.
+     *
+     * It used to be swapped for a blank month, which also dropped the user's
+     * theme (the widget flipped to the phone's light or dark on the 1st), the
+     * review badge, and the income — "$0 left" on the day the answer is the
+     * whole month — and, stamped with the time it was drawn, ignored every
+     * purchase captured since midnight until the app was opened. See
+     * WidgetDeltaStore.rollToMonth.
      */
-    private static JSONObject staleMonthGuard(JSONObject snapshot) {
+    private static JSONObject rollToThisMonth(JSONObject snapshot) {
         if (snapshot == null) return null;
-        String snapshotMonth = snapshot.optString("monthKey", "");
-        String currentMonth = WidgetDeltaStore.monthKeyOf(System.currentTimeMillis());
-        if (snapshotMonth.isEmpty() || snapshotMonth.equals(currentMonth)) return snapshot;
-        return emptySnapshot();
+        long now = System.currentTimeMillis();
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(now);
+        return WidgetDeltaStore.rollToMonth(snapshot,
+            WidgetDeltaStore.monthKeyOf(now), MONTH_NAMES[cal.get(Calendar.MONTH)]);
     }
 
     private static JSONObject emptySnapshot() {
@@ -727,12 +760,8 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
             long now = System.currentTimeMillis();
             Calendar cal = Calendar.getInstance();
             cal.setTimeInMillis(now);
-            String[] names = {
-                "January", "February", "March", "April", "May", "June",
-                "July", "August", "September", "October", "November", "December",
-            };
             o.put("monthKey", WidgetDeltaStore.monthKeyOf(now));
-            o.put("monthLabel", names[cal.get(Calendar.MONTH)]);
+            o.put("monthLabel", MONTH_NAMES[cal.get(Calendar.MONTH)]);
             o.put("totalSpent", 0);
             o.put("remaining", 0);
             o.put("slices", new org.json.JSONArray());
@@ -754,23 +783,57 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
      * wrong in landscape, where it produced a bitmap of the wrong shape that
      * `fitCenter` then floated in the middle of the tile with transparent
      * bands down the sides.
+     *
+     * But the orientation read here is the PHONE's, not the home screen's,
+     * and on a phone those differ: the launcher stays upright while a video
+     * or a game turns the phone sideways. Most redraws happen with the
+     * launcher out of sight — a purchase captured, the midnight alarm, the app
+     * writing figures — so one landing while the phone was sideways drew the
+     * widget for a landscape home screen that was never shown, and the
+     * upright one then displayed that bitmap shrunk to fit, with a different
+     * layout, until something redrew it. The widget appeared to change size
+     * by itself. So landscape is only believed on a large screen, where the
+     * home screen genuinely turns with the device.
+     *
+     * And a missing size is not a reason to draw at the defaults. Right after
+     * a reboot or an app update the launcher may not have reported one yet,
+     * and a bitmap drawn at 250x110 has a different shape from the tile. The
+     * last size this widget was really given is used instead.
      */
     private static float[] bitmapSpec(Context context, AppWidgetManager manager, int appWidgetId) {
-        boolean landscape = context.getResources().getConfiguration().orientation
-            == Configuration.ORIENTATION_LANDSCAPE;
+        Configuration config = context.getResources().getConfiguration();
+        boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+            && config.smallestScreenWidthDp >= 600;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, 0);
+        String sizeKey = SIZE_PREF + "_" + appWidgetId + (landscape ? "_land" : "_port");
         int wDp = 250;
         int hDp = 110;
         try {
+            int w = 0;
+            int h = 0;
             Bundle options = manager.getAppWidgetOptions(appWidgetId);
             if (options != null) {
-                int w = options.getInt(landscape
+                w = options.getInt(landscape
                     ? AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH
                     : AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0);
-                int h = options.getInt(landscape
+                h = options.getInt(landscape
                     ? AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT
                     : AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0);
-                if (w > 0) wDp = w;
-                if (h > 0) hDp = h;
+            }
+            if (w > 0 && h > 0) {
+                wDp = w;
+                hDp = h;
+                String remembered = w + "x" + h;
+                if (!remembered.equals(prefs.getString(sizeKey, null))) {
+                    prefs.edit().putString(sizeKey, remembered).apply();
+                }
+            } else {
+                String remembered = prefs.getString(sizeKey, null);
+                int x = remembered == null ? -1 : remembered.indexOf('x');
+                if (x > 0) {
+                    wDp = Integer.parseInt(remembered.substring(0, x));
+                    hDp = Integer.parseInt(remembered.substring(x + 1));
+                }
             }
         } catch (Exception e) {
             // defaults

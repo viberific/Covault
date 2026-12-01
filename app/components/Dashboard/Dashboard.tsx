@@ -410,11 +410,19 @@ const Dashboard: React.FC<Props> = ({
       budgets: state.budgets,
       currentMonthTransactions: widgetMonthTransactions,
       remaining: remainingMoney,
-      income: state.user?.monthlyIncome || 0,
+      // The income `remainingMoney` was worked out from — the household's,
+      // with the starter figure when none is set. The widget falls back to it
+      // as the new month's balance if the month turns with the app shut.
+      income: effectiveIncome,
       theme: state.settings.theme ?? null,
       // Same selector the Review list and the bottom-bar badge use, so the
       // widget's pill can't disagree with either.
       pendingReview: countAwaitingReview(myTransactions),
+      // The month the figures above were filtered to, not a second reading of
+      // the clock. Read separately, the two could straddle midnight on the
+      // 1st and label last month's spending as this month's — which the
+      // widget then had no way to notice.
+      monthKey,
     });
     // The user's OWN rules, and deliberately nothing else. The native matcher
     // (native/android/WidgetDeltaStore.java) carries its own auto-file
@@ -433,7 +441,8 @@ const Dashboard: React.FC<Props> = ({
     state.budgets,
     widgetMonthTransactions,
     remainingMoney,
-    state.user?.monthlyIncome,
+    effectiveIncome,
+    monthKey,
     state.settings.theme,
     vendorOverrides,
     myTransactions,
