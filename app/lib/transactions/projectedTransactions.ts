@@ -1,6 +1,7 @@
 import type { Transaction } from '../../types';
 import { parseLocalDate } from '../time/dateUtils';
 import { daysApart, isSameCharge, SAME_CHARGE_DAY_TOLERANCE } from './duplicateCharge';
+import { collapseSplits } from './splitPurchase';
 import { addMonths, normalizeRecurrence, occurrenceAfter } from './recurrence';
 
 /**
@@ -80,7 +81,9 @@ export function generateProjectedTransactions(
 
   // The saved rows an occurrence could turn out to be. Anything already
   // carrying a projected id is one of these, not a charge that happened.
-  const realRows = base.filter(
+  // A split purchase is compared whole: the bill resembles the charge, not
+  // either share of it.
+  const realRows = collapseSplits(base).filter(
     (tx) => !(tx.is_projected && String(tx.id || '').startsWith('projected-')),
   );
   // Indexed by day, so the pairing below only ever looks at the handful of rows

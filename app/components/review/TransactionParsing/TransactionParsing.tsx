@@ -27,6 +27,8 @@ import { useCurrentDay } from '../../../hooks/useCurrentDay';
 import { toVendorKey } from '../../../lib/capture/deviceTransactionParser';
 import { dedupeByCategory } from '../../../lib/vendors/vendorRuleScope';
 import { isSettledChoiceForMixedShop } from '../quickFileChoices';
+import { withSplit } from '../../../lib/transactions/splitPurchase';
+import { formatCurrency } from '../../../lib/money/formatCurrency';
 import { dismissCaptureNotification } from '../../../lib/native/appNotifications';
 import { reviewWriteFailureMessage } from '../../../lib/capture/reviewWriteFeedback';
 import CaptureHealthCard from './CaptureHealthCard';
@@ -443,14 +445,14 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
   // from a path that also moved the row (Change category), and an Undo that
   // brings the row back under the wrong budget is worse than no Undo.
   const restoreCaughtTransactions = useCallback(
-    async (rows: Array<{ id: string; budget: string | null }>) => {
+    async (rows: Array<{ id: string; budget: string | null; unsplit?: boolean }>) => {
       const results = await Promise.all(
-        rows.map(async ({ id, budget }) => {
+        rows.map(async ({ id, budget, unsplit }) => {
           try {
             const res = await restFetch(`/transactions?id=eq.${id}`, {
               method: 'PATCH',
               headers: { Prefer: 'return=representation' },
-              body: JSON.stringify(buildUndoPayload(budget)),
+              body: JSON.stringify(buildUndoPayload(budget, { unsplit })),
             });
             const undone = res.ok && (await changedRowCount(res)) > 0;
             if (!undone) log.warn('[TransactionParsing] undo file failed:', res.status);
@@ -730,6 +732,39 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       budgetNameOf,
       restoreCaughtTransactions,
     ],
+  );
+
+  // A purchase split between two categories. Files it in one write — the
+  // first category, the second category and its share — and teaches nothing:
+  // a split is about one cart, not about where the shop belongs. Undo puts the
+  // purchase back in Review whole, under the category it arrived with. See
+  // App/Lib/Transactions/splitPurchase.ts.
+  const handleSplitCaught = useCallback(
+    async (tx: Transaction, budgetIds: [string, string], firstDollars: number): Promise<boolean> => {
+      const firstName = budgets.find((b) => b.id === budgetIds[0])?.name;
+      const secondName = budgets.find((b) => b.id === budgetIds[1])?.name;
+      const split = withSplit(tx, budgetIds, firstDollars).split;
+      if (!firstName || !secondName || !split) return false;
+      const previousBudget = budgetNameOf(tx);
+      const outcome = await fileCaughtTransaction(tx.id, {
+        budget: firstName,
+        split_budget: secondName,
+        split_amount: split.amount,
+      });
+      if (outcome !== 'success') return false;
+      const firstShare = Math.round((tx.amount - split.amount) * 100) / 100;
+      onToast?.({
+        message: `Split ${tx.vendor}: ${formatCurrency(firstShare)} ${firstName}, ${formatCurrency(split.amount)} ${secondName}`,
+        tone: 'info',
+        subject: { transactionId: tx.id, vendor: tx.vendor },
+        action: {
+          label: 'Undo',
+          run: () => { void restoreCaughtTransactions([{ id: tx.id, budget: previousBudget, unsplit: true }]); },
+        },
+      });
+      return true;
+    },
+    [budgets, budgetNameOf, fileCaughtTransaction, onToast, restoreCaughtTransactions],
   );
 
   // Default no-op for vendor override deletion when not provided
@@ -1043,6 +1078,7 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
               partnerName={partnerName}
               onAccept={handleAcceptCaught}
               onChangeCategory={handleChangeCaughtCategory}
+              onSplit={handleSplitCaught}
               existingRulesFor={existingRulesFor}
               knownRules={knownRules}
               onAcceptMany={handleAcceptMany}

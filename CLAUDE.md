@@ -169,6 +169,7 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "it filed as Other and now keeps filing as Other" | `app/lib/vendors/vendorOverrideWrite.ts` / `useVendorOverrides.ts` refuse to teach a rule for Other in the first place; `notificationProcessor.ts` step 5a-i-b ignores an existing Other rule when the rest of the merchant agrees on something real. See Invariants |
 | "a new location of a shop I always file the same way still goes to Review" | `app/lib/vendors/merchantBranchRule.ts`, applied at step 5a-i-c of `app/lib/capture/notificationCategoryAssignment.ts`. Needs two agreeing branches and refuses department words. See Invariants |
 | "the Review row shows two category buttons" / "picking one changed where that shop files" | `app/components/review/quickFileChoices.ts` → `handleChangeCaughtCategory` in `TransactionParsing.tsx`. A shop filed two ways offers both; a pick files that purchase only and never rewrites the shop's rules |
+| "I split a purchase and a total is wrong" / "the split didn't save" | `app/lib/transactions/splitPurchase.ts` (stored whole, drawn as two parts) → `normalizeTransactions` in `app/components/Dashboard/useNormalizedTransactions.ts` (where the parts are made) → `supabase/migrations/2026_12_split_purchases.sql` (the columns it needs). See Invariants |
 | "it taught the same restaurant chain twice" / "I want one lesson to cover every branch" | `app/lib/vendors/chainVendorKeys.ts` — a short, hand-curated list of single-category chains get a `prefix` rule instead of a branch-specific `exact` one. See Invariants |
 | "the merchant name has a dot / a store number / a branch on it" | `stripVendorNoise` in `app/lib/capture/deviceTransactionParser.ts` — the display name IS the merchant's identity, so every stray spelling costs a rule. See Invariants |
 | "it should say Real Canadian Superstore" / "one chain shows up under several names" | `app/lib/vendors/chainNames.ts` — a short hand-kept list of chains renamed to their own name however the bank spells them; the branch is dropped unless it names a department (`departmentWords.ts`). The bank's spelling stays as an alias |
@@ -821,6 +822,26 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   so "Costco" never speaks for a disagreeing "Costco Gas". Partner and
   community rules never reach it. `merchantBranchRule.test.ts` and
   `newBranchAutoFiles.test.ts` pin it.
+
+- **A split purchase is ONE row in the database and TWO rows on the
+  dashboard.** The row keeps the full charge in `amount` and the first
+  category in `budget`; `split_budget` and `split_amount` hold the second
+  category's share. One row because every "have I seen this charge?" check —
+  the capture pipeline's duplicates, a second app announcing the same tap, the
+  email copy of a bank alert, refund matching, a projected subscription being
+  cancelled by the real one — compares what the bank announced against
+  `amount`; two rows would each look like a different purchase and the next
+  repeat of the alert would be recorded as a third. `normalizeTransactions`
+  draws the row as two parts, so every total (vials, chart, balance, widget,
+  alerts) counts each share where it was filed without knowing splits exist.
+  A part is never saved: `toSupabaseTransaction` throws on one, and the select,
+  edit and delete paths call `joinSplit`/`storedIdOf` first — a part written as
+  a row would replace a $67.50 purchase with its $27.50 share. The split
+  columns are written only when a write mentions the split, so an ordinary edit
+  still works on a database that has not run the migration. Splits teach no
+  vendor rule and are refused on refunds, recurring entries and fuel holds.
+  `splitPurchaseCountsInBoth.test.ts` and `splitPurchaseEditsWhole.test.tsx`
+  pin it.
 
 - **React Query caches screen-level reads only — never transactions, budgets
   or settings.** `app/lib/cache/queryClient.ts` holds reads a screen makes when it

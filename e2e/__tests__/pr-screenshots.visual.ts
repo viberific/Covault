@@ -6,7 +6,8 @@ import { test, expect } from '../pr-screenshots.fixtures.ts';
 type ScreenshotName = `mobile-${'dashboard' | 'manual-filled' | 'manual-invalid'}-${'dark' | 'light'}.png`
   | 'mobile-review-dark.png' | 'mobile-settings-light.png'
   | 'mobile-review-filing-dark.png' | 'mobile-review-rejected-dark.png'
-  | 'mobile-review-mixed-shop-dark.png';
+  | 'mobile-review-mixed-shop-dark.png' | 'mobile-review-split-dark.png'
+  | 'mobile-manual-split-light.png';
 
 async function capture(page: Page, name: ScreenshotName) {
   const directory = process.env.COVAULT_SCREENSHOT_DIR;
@@ -139,6 +140,32 @@ test.describe('dark PR screenshots of a shop filed two ways', () => {
     // The rules card lists the shop too, so wait on the row's own menu button.
     await expect(page.getByRole('button', { name: 'More actions for Corner Cafe', exact: true })).toBeVisible();
     await capture(page, 'mobile-review-mixed-shop-dark.png');
+
+    // Split opens with both of the shop's answers picked, at half and half.
+    await page.getByRole('button', { name: 'Split Corner Cafe between categories', exact: true }).click();
+    await expect(page.getByRole('slider', { name: /^Split between / })).toBeVisible();
+    await capture(page, 'mobile-review-split-dark.png');
+  });
+});
+
+// One purchase divided between two vaults in the manual entry form.
+test.describe('light PR screenshots of a split entry', () => {
+  test.use({ screenshotTheme: 'light' });
+
+  test('captures the form with the split slider', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Groceries', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Add transaction', exact: true }).click();
+    const form = page.getByRole('dialog', { name: 'Manual entry', exact: true });
+    await form.getByLabel('Amount', { exact: true }).fill('67.50');
+    await form.getByRole('combobox', { name: 'Vendor' }).fill('Superstore');
+    await form.getByRole('button', { name: 'Groceries', exact: true }).click();
+    await form.getByRole('button', { name: 'Split', exact: true }).click();
+    await form.getByRole('button', { name: 'Leisure', exact: true }).click();
+    const slider = form.getByRole('slider', { name: 'Split between Groceries and Leisure' });
+    await expect(slider).toBeVisible();
+    await slider.scrollIntoViewIfNeeded();
+    await capture(page, 'mobile-manual-split-light.png');
   });
 });
 

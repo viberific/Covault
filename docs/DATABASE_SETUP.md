@@ -95,6 +95,7 @@ line matches.
 | `2026_09_settings_insert_columns.sql` | — (run in the SQL editor) | applied 2026-10-03 |
 | `2026_11_partner_summary_skips_refunded.sql` | `partner_summary_skips_refunded` | applied 2026-12-06 |
 | `2026_12_release_previous_partner.sql` | `release_previous_partner` | applied 2026-12-06 |
+| `2026_12_split_purchases.sql` | `split_purchases` | applied 2026-12-06 |
 
 Everything else in `supabase/migrations/` was run by hand in the SQL editor
 before the log existed, and live already reflects it. The four files marked

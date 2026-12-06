@@ -64,6 +64,8 @@ interface AITransactionsEnteredCardProps {
   onAccept?: (tx: Transaction) => Promise<boolean> | boolean;
   /** File the row under a budget AND remember the pairing as a rule. */
   onChangeCategory?: (tx: Transaction, targetBudgetId: string) => Promise<boolean> | boolean;
+  /** File a row split between two categories. See SplitPurchaseSheet. */
+  onSplit?: (tx: Transaction, budgetIds: [string, string], firstDollars: number) => Promise<boolean> | boolean;
   /** Rules already taught for a given vendor, offered first in the picker. */
   existingRulesFor?: (vendor: string) => ExistingRule[];
   /** Every rule the user has taught, for the rename typeahead. */
@@ -113,6 +115,7 @@ const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
   partnerName,
   onAccept,
   onChangeCategory,
+  onSplit,
   existingRulesFor,
   knownRules,
   onAcceptMany,
@@ -375,6 +378,7 @@ const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
                   partnerName={partnerName}
                   onAccept={onAccept}
                   onChangeCategory={onChangeCategory}
+                  onSplit={onSplit}
                   existingRules={existingRulesFor?.(tx.vendor)}
                   knownRules={knownRules}
                   onFiled={handleFiled}

@@ -175,7 +175,9 @@ CREATE TABLE public.transactions (
   refunded boolean DEFAULT false NOT NULL,
   raw_notification text,
   confidence numeric,
-  auto_filed boolean DEFAULT false NOT NULL
+  auto_filed boolean DEFAULT false NOT NULL,
+  split_budget public."Budgets",
+  split_amount numeric(12,2)
 );
 
 
@@ -203,6 +205,7 @@ ALTER TABLE public.settings ADD CONSTRAINT settings_budget_mode_check CHECK ((bu
 ALTER TABLE public.settings ADD CONSTRAINT settings_monthly_income_check CHECK ((monthly_income >= (0)::numeric));
 ALTER TABLE public.settings ADD CONSTRAINT settings_share_level_check CHECK ((share_level = ANY (ARRAY['transactions'::text, 'categories'::text, 'totals'::text])));
 ALTER TABLE public.settings ADD CONSTRAINT settings_subscription_status_check CHECK ((subscription_status = ANY (ARRAY['none'::text, 'active'::text, 'expired'::text])));
+ALTER TABLE public.transactions ADD CONSTRAINT transactions_split_check CHECK (((split_budget IS NULL) AND (split_amount IS NULL)) OR ((split_budget IS NOT NULL) AND (split_amount IS NOT NULL) AND (split_amount > (0)::numeric) AND (split_amount < amount) AND (split_budget <> budget)));
 ALTER TABLE public.transactions ADD CONSTRAINT transactions_source_check CHECK ((source = ANY (ARRAY['executor'::text, 'notification'::text, 'manual'::text, 'import'::text])));
 
 ALTER TABLE public.budgets ADD CONSTRAINT budgets_user_uuid_fkey FOREIGN KEY (user_uuid) REFERENCES auth.users(id);
@@ -238,6 +241,8 @@ CREATE INDEX idx_transactions_user_vendor_amount ON public.transactions USING bt
 
 COMMENT ON COLUMN public.settings.theme_selected IS 'dark or light theme';
 COMMENT ON COLUMN public.transactions.type IS 'Is the transaction manual or automatic?';
+COMMENT ON COLUMN public.transactions.split_budget IS 'Second category of a split purchase, or NULL. The rest of amount stays under budget.';
+COMMENT ON COLUMN public.transactions.split_amount IS 'The share of amount filed under split_budget, or NULL. amount is always the full charge.';
 COMMENT ON COLUMN public.transactions.raw_notification IS 'Original raw notification text that produced this transaction. Populated by the notification pipeline. Used by the <> page to show the user what the parser saw, and to enable vendor correction.';
 
 
@@ -422,10 +427,18 @@ BEGIN
   IF v_level IS NULL OR v_level = 'transactions' THEN RETURN; END IF;
   IF v_level = 'categories' THEN
     RETURN QUERY
-      SELECT v_level, t.budget::text, SUM(t.amount)::numeric
-        FROM public.transactions t
-       WHERE t.user_id = v_partner AND to_char(t.date, 'YYYY-MM') = p_month AND t.is_projected = false AND t.refunded = false
-       GROUP BY t.budget;
+      SELECT v_level, shares.budget, SUM(shares.amount)::numeric
+        FROM (
+          SELECT t.budget::text AS budget, t.amount - COALESCE(t.split_amount, 0) AS amount
+            FROM public.transactions t
+           WHERE t.user_id = v_partner AND to_char(t.date, 'YYYY-MM') = p_month AND t.is_projected = false AND t.refunded = false
+          UNION ALL
+          SELECT t.split_budget::text, t.split_amount
+            FROM public.transactions t
+           WHERE t.user_id = v_partner AND to_char(t.date, 'YYYY-MM') = p_month AND t.is_projected = false AND t.refunded = false
+             AND t.split_budget IS NOT NULL
+        ) shares
+       GROUP BY shares.budget;
   ELSE
     RETURN QUERY
       SELECT v_level, NULL::text, COALESCE(SUM(t.amount), 0)::numeric

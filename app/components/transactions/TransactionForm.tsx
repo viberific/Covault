@@ -13,6 +13,14 @@ import CalendarPicker from '../common/CalendarPicker';
 import CloseButton from '../common/CloseButton';
 import { useDialogInteraction } from '../../hooks/useDialogInteraction';
 import { useDialogExit } from '../../hooks/useDialogExit';
+import SplitSlider from '../common/SplitSlider';
+import { getBudgetColor } from '../../lib/budgets/budgetColors';
+import { parseManualAmount } from '../../lib/money/manualAmount';
+import {
+  canSplitTransaction,
+  evenFirstShare,
+  withSplit,
+} from '../../lib/transactions/splitPurchase';
 
 interface VendorHistoryItem {
   vendor: string;
@@ -182,8 +190,42 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     initialTransaction?.budget_id ?? initialValues?.budgetId ?? null
   );
 
+  // ── Splitting one purchase between two vaults ──
+  //
+  // Off until asked for, so a tap on another vault still means "move it
+  // there", exactly as it always has. With Split on, a second tap adds a
+  // second vault and the slider appears; a tap on a third replaces the
+  // second. See App/Lib/Transactions/splitPurchase.ts for what is stored.
+  const initialSplit = initialTransaction?.split ?? null;
+  const [splitMode, setSplitMode] = useState(initialSplit !== null);
+  const [secondId, setSecondId] = useState<string | null>(initialSplit?.budget_id ?? null);
+  const [splitFirst, setSplitFirst] = useState<number>(() =>
+    initialTransaction && initialSplit
+      ? Math.round(initialTransaction.amount - initialSplit.amount)
+      : 0,
+  );
+
   const toggleCategory = (id: string) => {
-    setSelectedId(prev => (prev === id ? null : id));
+    if (!splitActive) {
+      setSelectedId(prev => (prev === id ? null : id));
+      return;
+    }
+    if (id === selectedId) {
+      // The first goes; the second, if any, becomes the only one.
+      setSelectedId(secondId);
+      setSecondId(null);
+      return;
+    }
+    if (id === secondId) {
+      setSecondId(null);
+      return;
+    }
+    if (!selectedId) {
+      setSelectedId(id);
+      return;
+    }
+    if (!secondId) setSplitFirst(evenFirstShare(enteredAmount ?? 0) ?? 0);
+    setSecondId(id);
   };
 
   // The vaults on offer: the categories the user has enabled, plus whichever
@@ -217,6 +259,17 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     weekday: 'short', month: 'short', day: 'numeric'
   });
   const isFormValid = entryValidation.success && !amountError;
+
+  // Whether this entry can be split right now. A refund, a recurring entry and
+  // a charge of a dollar or less cannot (see canSplitTransaction).
+  const enteredAmount = parseManualAmount(amountStr);
+  const splitAllowed = !isRefund && enteredAmount !== null
+    && canSplitTransaction({ amount: enteredAmount, recurrence });
+  const splitActive = splitMode && splitAllowed;
+  const splitPair = splitActive && selectedId && secondId && selectedId !== secondId
+    ? [vaults.find(b => b.id === selectedId), vaults.find(b => b.id === secondId)] as const
+    : null;
+  const isSplit = !!(splitPair && splitPair[0] && splitPair[1]);
   const canSubmit = isFormValid && !isSaving;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -226,7 +279,7 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     setIsSaving(true);
     const draft = entryValidation.data;
 
-    const tx: Transaction = {
+    const entered: Transaction = {
       id: initialTransaction?.id || generateUUID(),
       vendor: draft.vendor,
       amount: draft.isRefund ? -draft.amount : draft.amount,
@@ -241,9 +294,16 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
       is_projected: false,
       created_at: initialTransaction?.created_at || new Date().toISOString()
     };
+    // Split, or not split — and when an existing split is being taken away,
+    // say so (null), so the stored columns are emptied rather than left.
+    const tx: Transaction = isSplit && secondId
+      ? withSplit(entered, [draft.budgetId, secondId], splitFirst)
+      : initialSplit
+        ? { ...entered, split: null }
+        : entered;
 
     // Notify about vendor override changes for AI transactions (only on save)
-    if (isAITransaction && onVendorOverrideUpdated && initialTransaction) {
+    if (isAITransaction && onVendorOverrideUpdated && initialTransaction && !tx.split) {
       const vendorChanged = draft.vendor !== cleanVendorInput(initialTransaction.vendor || '');
       const categoryChanged = tx.budget_id !== initialTransaction.budget_id;
       if (vendorChanged) {
@@ -533,10 +593,26 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide">
                   Target Vault
                 </span>
-                {!vaultUnlocked && (
+                {!vaultUnlocked ? (
                   <span className="text-[10px] font-medium text-slate-600 dark:text-slate-400 tracking-wide">
                     {hasAmount ? 'Name the vendor first' : 'Enter the amount first'}
                   </span>
+                ) : splitAllowed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (splitMode) setSecondId(null);
+                      setSplitMode(on => !on);
+                    }}
+                    aria-pressed={splitMode}
+                    className={`min-h-9 px-3.5 text-[11px] font-semibold tracking-wide rounded-full border transition-all dialog-transition active:scale-[0.97] ${
+                      splitMode
+                        ? 'border-emerald-500/50 bg-emerald-50/60 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'
+                        : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {splitMode ? (secondId ? 'Split' : 'Pick a second vault') : 'Split'}
+                  </button>
                 )}
               </div>
 
@@ -561,7 +637,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 }`}
               >
                 {vaults.map(b => {
-                  const isSelected = selectedId === b.id;
+                  const isSecond = splitActive && secondId === b.id;
+                  const isSelected = selectedId === b.id || isSecond;
 
                   return (
                     <button
@@ -579,6 +656,13 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                         }
                       `}
                     >
+                      {isSplit && isSelected && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-2 right-2 h-2 w-2 rounded-full"
+                          style={{ backgroundColor: getBudgetColor(b.name) }}
+                        />
+                      )}
                       <div className="flex flex-col items-center justify-center">
                         <div className={`flex items-center justify-center w-5 h-5 ${isSelected ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
                           {getBudgetIcon(b.name)}
@@ -591,6 +675,19 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                   );
                 })}
               </div>
+
+              {isSplit && splitPair && splitPair[0] && splitPair[1] && enteredAmount !== null && (
+                <div className="animate-in fade-in dialog-motion rounded-3xl border border-slate-100 bg-slate-50/50 p-4 dark:border-slate-800/30 dark:bg-slate-800/20">
+                  <SplitSlider
+                    total={enteredAmount}
+                    first={{ name: splitPair[0].name, color: getBudgetColor(splitPair[0].name), icon: getBudgetIcon(splitPair[0].name) }}
+                    second={{ name: splitPair[1].name, color: getBudgetColor(splitPair[1].name), icon: getBudgetIcon(splitPair[1].name) }}
+                    value={splitFirst}
+                    onChange={setSplitFirst}
+                    disabled={isSaving}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Date and recurrence are deliberately NOT gated, unlike everything

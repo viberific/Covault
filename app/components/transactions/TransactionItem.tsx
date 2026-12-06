@@ -156,6 +156,14 @@ const TransactionItem: React.FC<TransactionItemProps> = ({
                 </span>
               )}
 
+              {/* One share of a purchase split between two vaults; the other
+                  share sits in the other vault's list. */}
+              {transaction.splitOf && (
+                <span className="text-[8px] font-bold text-slate-500 dark:text-slate-400 tracking-wide bg-slate-100/50 dark:bg-slate-800/80 px-2 py-0.5 rounded-md">
+                  Split
+                </span>
+              )}
+
               {transaction.label === 'Automatic' && (
                 <span className="text-[8px] font-bold text-violet-500 dark:text-violet-400 tracking-wide bg-violet-50 dark:bg-violet-900/20 px-2 py-0.5 rounded-md">
                   AI
@@ -184,9 +192,13 @@ const TransactionItem: React.FC<TransactionItemProps> = ({
             >
               {isRefund ? '+' : ''}${Math.abs(txAmount).toFixed(2)}
             </div>
-            {isRefunded && (
+            {isRefunded ? (
               <div className="text-[9px] font-semibold tracking-wide text-emerald-500 dark:text-emerald-400 mt-0.5">
                 Refunded
+              </div>
+            ) : transaction.splitOf && (
+              <div className="text-[9px] font-semibold tracking-wide text-slate-400 dark:text-slate-500 mt-0.5">
+                of ${transaction.splitOf.total.toFixed(2)}
               </div>
             )}
           </div>

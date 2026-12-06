@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Transaction, BudgetCategory } from '../../types';
 import { SYSTEM_CATEGORIES } from '../../constants';
+import { expandSplits } from '../../lib/transactions/splitPurchase';
 
 // SYSTEM_CATEGORIES is a module constant, so this lookup never changes.
 // Building it per call meant re-lowercasing all 7 entries on every
@@ -40,7 +41,7 @@ export function normalizeTransactions(
     }
   });
 
-  return transactions.map((tx: any) => {
+  const normalizeOne = (tx: any): Transaction => {
     const rawCategoryId =
       tx.category_id ??
       tx.categoryId ??
@@ -139,7 +140,22 @@ export function normalizeTransactions(
         ? String(initialBudgetId)
         : otherBudgetId,
     };
-  });
+  };
+
+  // A split purchase is one row and is drawn as two parts, each an ordinary
+  // transaction in its own category, so every total below this point counts
+  // each share where it was filed. The second category is resolved the same
+  // way as the first. See App/Lib/Transactions/splitPurchase.ts.
+  return expandSplits(
+    transactions.map((tx: any) => {
+      const normalized = normalizeOne(tx);
+      if (!tx.split) return normalized;
+      const splitBudgetId = normalizeOne({ ...tx, budget_id: tx.split.budget_id, split: undefined }).budget_id;
+      return splitBudgetId
+        ? { ...normalized, split: { ...tx.split, budget_id: splitBudgetId } }
+        : normalized;
+    }),
+  );
 }
 
 

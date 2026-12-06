@@ -86,7 +86,7 @@ describe('a shop filed two ways', () => {
     renderReview([rule('r1', 'budget:groceries', 'Groceries'), rule('r2', 'budget:household', 'Household')]);
 
     const group = screen.getByRole('group', { name: 'File Superstore under' });
-    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Groceries', 'Household']);
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['Groceries', 'Split', 'Household']);
     expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull();
   });
 

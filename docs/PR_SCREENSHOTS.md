@@ -13,7 +13,7 @@ affect the app's appearance even if it adds no screen.
 ## What the automatic capture covers
 
 The [capture workflow](../.github/workflows/pr-screenshots.yml) renders the PR's exact base and head commits with the
-same artificial data. It takes eleven screenshots per revision in a Chromium
+same artificial data. It takes thirteen screenshots per revision in a Chromium
 mobile viewport of 393 × 852:
 
 | State | Theme |
@@ -24,6 +24,8 @@ mobile viewport of 393 × 852:
 | Review | Dark |
 | Review filing, pending and rejected | Dark |
 | Review, a shop filed under two categories | Dark |
+| Review, splitting a purchase | Dark |
+| Manual entry, split between two vaults | Light |
 | Settings | Light |
 
 The publisher accepts exactly these files, listed in

@@ -10,6 +10,7 @@ import { cleanVendorInput, formatVendorName } from '../lib/vendors/formatVendorN
 import { markReviewQueueStatus, upsertVendorMapEntry } from '../lib/capture/localNotificationMemory';
 import { useToSupabaseTransaction, useFromSupabaseTransaction } from '../lib/api/transactionMappers';
 import { getSourceTransactionIdFromProjectedId } from '../lib/transactions/projectedTransactions';
+import { joinSplit, storedIdOf } from '../lib/transactions/splitPurchase';
 import { clearCaptureNotificationForRows } from '../lib/native/covaultNotification';
 import {
   applyRecurringDeletePlan,
@@ -32,6 +33,20 @@ import {
 
 /** Raised when an edit or delete is aimed at a linked partner's purchase. */
 export const PARTNER_OWNED_MESSAGE = 'That purchase belongs to your partner, so only they can change it';
+
+/**
+ * Shown when a split is saved to a database that has not had the split
+ * migration run. PostgREST names the column it could not find, and the raw
+ * text ("Could not find the 'split_amount' column…") means nothing to anyone
+ * using the app.
+ */
+export const SPLIT_NEEDS_DATABASE_UPDATE_MESSAGE =
+  'Splitting a purchase needs a database update that has not been run yet. Nothing was saved.';
+
+const failureMessage = (prefix: string, status: number, body: string): string =>
+  /split_(budget|amount)/.test(body)
+    ? SPLIT_NEEDS_DATABASE_UPDATE_MESSAGE
+    : `${prefix} (${status}): ${body.slice(0, 200)}`;
 
 /** PostgREST `in.(...)` list, quoted the way the other bulk calls here do. */
 const toIdList = (ids: string[]) => ids.map(id => `"${String(id).replace(/"/g, '')}"`).join(',');
@@ -76,6 +91,9 @@ export const buildPersistedUpdateTransaction = (
     label: updatedTx.label || sourceTx.label,
     userName: updatedTx.userName || sourceTx.userName,
     is_projected: false,
+    // An edit that said nothing about a split keeps the one the row has; the
+    // edit form says null when it takes one away.
+    split: updatedTx.split !== undefined ? updatedTx.split : sourceTx.split,
   };
 };
 
@@ -146,7 +164,7 @@ export const useTransactionOps = ({
         );
 
         if (!res.ok) {
-          const msg = `Insert failed (${res.status}): ${body.slice(0, 200)}`;
+          const msg = failureMessage('Insert failed', res.status, body);
           log.error(msg);
           log.error('[insert] Failed transaction details:', {
             vendor: tx.vendor,
@@ -209,7 +227,10 @@ export const useTransactionOps = ({
 
   // Update transaction
   const handleUpdateTransaction = useCallback(
-    async (updatedTx: Transaction): Promise<boolean> => {
+    async (edited: Transaction): Promise<boolean> => {
+      // An edit reached through one part of a split purchase is an edit of the
+      // whole purchase. See App/Lib/Transactions/splitPurchase.ts.
+      const updatedTx = joinSplit(edited);
       const userId = appState.user?.id;
       const scope = userId && accountScopeRef
         ? captureAccountDataScope(accountScopeRef, userId)
@@ -237,7 +258,9 @@ export const useTransactionOps = ({
 
       // Check if this was an AI transaction being re-categorized or renamed
       const isAI = originalTx?.label === 'Automatic';
-      const isAIRecategorize = isAI && txToPersist.budget_id !== originalTx?.budget_id;
+      // A split teaches nothing: it is about what was in one cart, and the
+      // first of its two categories is not "where this shop belongs".
+      const isAIRecategorize = isAI && !txToPersist.split && txToPersist.budget_id !== originalTx?.budget_id;
       const isAIVendorRename = isAI && originalTx && cleanVendorInput(txToPersist.vendor) !== cleanVendorInput(originalTx.vendor);
 
       setAppState(prev => (
@@ -274,7 +297,7 @@ export const useTransactionOps = ({
         );
 
         if (!res.ok) {
-          const msg = `Update failed (${res.status}): ${body.slice(0, 200)}`;
+          const msg = failureMessage('Update failed', res.status, body);
           log.error(msg);
           setDbError(msg);
           // Revert optimistic update
@@ -410,7 +433,9 @@ export const useTransactionOps = ({
   // plan it carried out (null if nothing was deleted) so the caller can offer
   // an Undo that restores all of it.
   const handleDeleteTransaction = useCallback(
-    async (id: string): Promise<RecurringDeletePlan | null> => {
+    async (tappedRowId: string): Promise<RecurringDeletePlan | null> => {
+      // Deleting either part of a split purchase deletes the purchase.
+      const id = storedIdOf(tappedRowId);
       const userId = appState.user?.id;
       const scope = userId && accountScopeRef
         ? captureAccountDataScope(accountScopeRef, userId)

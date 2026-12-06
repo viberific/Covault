@@ -67,6 +67,7 @@ import { useNotificationRoute } from './useNotificationRoute';
  */
 const TOUR_EXAMPLE_ENTRY = { vendor: 'Second Cup', amount: 9.51 };
 import { buildWidgetSnapshot } from '../../lib/native/widgetSnapshot';
+import { joinSplit } from '../../lib/transactions/splitPurchase';
 import { pushWidgetSnapshot, pushRecurringCharges, type WidgetVendorRule } from '../../lib/native/covaultNotification';
 import { countAwaitingReview } from '../../lib/capture/reviewQueue';
 import { computeShieldBreakdown, type ShieldBreakdown } from '../../lib/budgets/discretionaryShield';
@@ -168,6 +169,13 @@ const Dashboard: React.FC<Props> = ({
   // that is not metered — see useAIModelOnDevice.
   const aiModel = useAIModelOnDevice(true);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
+  // Either part of a split purchase opens the whole purchase: the edit form
+  // shows both categories and the full charge, and a delete removes the
+  // purchase rather than half of it. See App/Lib/Transactions/splitPurchase.ts.
+  const selectTransaction = useCallback(
+    (tx: Transaction | null) => setSelectedTx(tx ? joinSplit(tx) : null),
+    [],
+  );
   const [showTransactionForm, setShowTransactionForm] = useState(false);
   /** The walkthrough, reopened from Settings. */
   const [showTour, setShowTour] = useState(false);
@@ -1077,7 +1085,7 @@ const Dashboard: React.FC<Props> = ({
           }}
           onAddTransaction={() => setShowTransactionForm(true)}
           allTransactions={myTransactions}
-          onTransactionTap={setSelectedTx}
+          onTransactionTap={selectTransaction}
           budgets={state.budgets}
           hiddenCategories={state.settings.hiddenCategories}
           onDeleteTransaction={onDeleteTransaction}
@@ -1212,7 +1220,7 @@ const Dashboard: React.FC<Props> = ({
             currentUserName={state.user?.name || ''}
             isSharedAccount={!state.user?.budgetingSolo}
             budgets={state.budgets}
-            onTransactionTap={setSelectedTx}
+            onTransactionTap={selectTransaction}
           />
         ) : (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden lg:px-6">
@@ -1276,7 +1284,7 @@ const Dashboard: React.FC<Props> = ({
               isSharedAccount={!state.user?.budgetingSolo}
               scrollContainerRef={scrollRef}
               onToggleExpand={toggleExpand}
-              onTransactionTap={setSelectedTx}
+              onTransactionTap={selectTransaction}
             />
           </div>
         )}
