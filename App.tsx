@@ -34,6 +34,7 @@ import { resolveToastMessage } from './app/lib/ui/toastSubject';
 import { callRpc } from './app/lib/api/apiHelpers';
 import { appErrorMessage } from './app/lib/ui/appErrorMessage';
 import { deleteAccountErrorMessage } from './app/lib/auth/accountDeletion';
+import { forgetAccountOnPhone } from './app/lib/auth/forgetAccountOnPhone';
 import { DEFAULT_SETTINGS } from './app/lib/settings/defaultSettings';
 import { isCurrentAccountDataScope, type AccountDataScopeRef } from './app/lib/auth/accountScope';
 
@@ -476,6 +477,9 @@ const App: React.FC = () => {
     const scope = renderedAccountScope;
     if (!scope.userId || !isCurrentAccountDataScope(accountScopeRef, scope)) return;
     await supabase.auth.signOut();
+    // After the sign-out, so the dashboard is gone and cannot push the widget
+    // its figures again in between.
+    await forgetAccountOnPhone(scope.userId, 'signed-out');
   }, [renderedAccountScope]);
 
   // No Play Billing purchase flow exists yet (see docs/ARCHITECTURE.md,
@@ -497,8 +501,10 @@ const App: React.FC = () => {
     // The account and every row it owned are already gone at this point —
     // delete_own_account() has committed. This just clears the client's own
     // cached session, the same call handleSignOut makes, which is what sends
-    // the app back to the sign-in screen.
+    // the app back to the sign-in screen. What the phone itself remembered
+    // about the account goes after it.
     await supabase.auth.signOut();
+    await forgetAccountOnPhone(scope.userId, 'deleted');
   }, [renderedAccountScope, setToast]);
 
   // Render logic with extra safety

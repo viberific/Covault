@@ -8,6 +8,7 @@ import {
   getInstalledVersionCode,
   selectUpdate,
   selectWebBundle,
+  selectWebBundleSignature,
 } from '../lib/native/appUpdate';
 import { covaultUpdater, type CovaultUpdaterPlugin } from '../lib/native/covaultUpdater';
 import { log } from '../lib/observability/log';
@@ -216,7 +217,7 @@ export function useAppUpdate(): AppUpdate {
    * Fetch the new web bundle and hand it to the native side. Silent from start
    * to finish — a failure here just means the app stays on the version it has.
    */
-  const stageWebUpdate = useCallback(async (version: number, url: string) => {
+  const stageWebUpdate = useCallback(async (version: number, url: string, signatureUrl: string) => {
     if (!covaultUpdater || staging.current) return;
     staging.current = true;
     try {
@@ -225,7 +226,9 @@ export function useAppUpdate(): AppUpdate {
         log.warn('[useAppUpdate] Web bundle download did not finish');
         return;
       }
-      await covaultUpdater.stageWebBundle({ id, version });
+      // The native side refuses to unpack anything whose signature does not
+      // match the key this installed app was signed with.
+      await covaultUpdater.stageWebBundle({ id, version, signatureUrl });
       log.info(`[useAppUpdate] Web bundle ${version} staged for next launch`);
       // It will arrive by itself at the next cold start. Saying so lets the
       // user have it now instead.
@@ -347,11 +350,20 @@ export function useAppUpdate(): AppUpdate {
     if (!mounted.current || !next) return;
 
     const webUrl = selectWebBundle(next, status?.nativeHash ?? '');
-    if (webUrl) {
-      // Web-only change: take it quietly and say nothing. Applies the same
-      // way regardless of where this copy came from — it never touches the
-      // installed APK's identity, only the JS layer inside it.
-      void stageWebUpdate(next.versionCode, webUrl);
+    const signatureUrl = selectWebBundleSignature(next, status?.nativeHash ?? '');
+    if (webUrl && !signatureUrl) {
+      // A bundle published without its signature is not one this project's
+      // build produced. Leave the app as it is rather than offer the APK
+      // instead: the APK route would be just as untrustworthy here.
+      log.warn('[useAppUpdate] Web bundle has no signature; not applying it');
+      return;
+    }
+    if (webUrl && signatureUrl) {
+      // Web-only change: take it quietly and say nothing. A copy installed
+      // from the Play Store is signed by Google's key rather than this
+      // project's, so the signature check refuses these bundles there and
+      // that copy takes its updates from the Store instead.
+      void stageWebUpdate(next.versionCode, webUrl, signatureUrl);
       return;
     }
 

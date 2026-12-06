@@ -99,6 +99,19 @@ export function setCommunityFlags(flags: Partial<CommunityFlags>): void {
   writeJson(FLAGS_KEY, { ...getCommunityFlags(), ...flags });
 }
 
+/**
+ * Drop the mirrored flags, so the next account on this phone starts from the
+ * safe defaults until its own settings row loads. The shared pack stays: it
+ * is the same published table for everyone.
+ */
+export function forgetCommunityFlags(): void {
+  try {
+    localStorage.removeItem(FLAGS_KEY);
+  } catch {
+    // Storage unavailable: there is nothing to forget.
+  }
+}
+
 /** The cached pack, whatever its age. Empty when there has never been one. */
 export function getCommunityPack(): CommunityRule[] {
   const stored = readJson<StoredPack | null>(PACK_KEY, null);

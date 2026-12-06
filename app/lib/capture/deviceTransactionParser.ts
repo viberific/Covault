@@ -1,4 +1,5 @@
 import { log } from '../observability/log';
+import { canonicalChainName } from '../vendors/chainNames';
 import { detectForeignCurrency } from '../money/foreignCurrency';
 import { formatVendorName } from '../vendors/formatVendorName';
 
@@ -862,7 +863,9 @@ function extractVendorRaw(text: string, isRefund?: boolean): { name: string; gue
 function cleanVendor(raw: string): string {
   let vendor = raw.trim();
   vendor = vendor.replace(/\s*\([^)]*\)\s*$/, '');
-  vendor = vendor.replace(/\s*(#\s*\d+|store\s*\d+|pos\s*\d+|terminal\s*\w+)\s*$/i, '');
+  // Each word has to START a word. Without the boundary "store 1580" was
+  // found inside "SUPERSTORE 1580" and the merchant became "Real Cdn Super".
+  vendor = vendor.replace(/\s*(#\s*\d+|\bstore\s*\d+|\bpos\s*\d+|\bterminal\s*\w+)\s*$/i, '');
   vendor = vendor.replace(/\s*ending\s*\d{2,4}\s*$/i, '');
   vendor = vendor.replace(
     /\s+(monthly|biweekly|bi-weekly|weekly|yearly|annual|annually|subscription|recurring)\s*$/i,
@@ -1303,7 +1306,10 @@ export function parseNotificationText(text: string): ParsedNotification {
   // matching, or cleaning the name would silently orphan every rule the
   // household had already taught.
   const untidyDisplay = formatVendorName(titleCaseVendor(cleanedVendor));
-  const vendorDisplay = stripVendorNoise(untidyDisplay);
+  const strippedDisplay = stripVendorNoise(untidyDisplay);
+  // A chain the bank spells several ways is called by its own name, so every
+  // spelling is one merchant with one set of rules. See chainNames.ts.
+  const vendorDisplay = canonicalChainName(strippedDisplay);
   const vendorKey = toVendorKey(cleanedVendor || 'unknown');
 
   if (!hasRefund && OWN_ACCOUNT_VENDOR.test(vendorDisplay)) {
@@ -1417,9 +1423,10 @@ export function parseNotificationText(text: string): ParsedNotification {
     // spelling it merely still recognises.
     vendorAliases: [
       ...processorPrefixedNames(t, cleanedVendor),
-      ...(toVendorKey(untidyDisplay) && toVendorKey(untidyDisplay) !== toVendorKey(vendorDisplay)
-        ? [untidyDisplay]
-        : []),
+      ...[strippedDisplay, untidyDisplay].filter((name, i, names) =>
+        toVendorKey(name)
+        && toVendorKey(name) !== toVendorKey(vendorDisplay)
+        && names.findIndex((other) => toVendorKey(other) === toVendorKey(name)) === i),
     ],
     recurrence,
     isRefund: hasRefund,

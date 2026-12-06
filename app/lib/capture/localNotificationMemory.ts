@@ -316,3 +316,33 @@ export function markSettlementOfferDismissed(chargeId: string): void {
   }
   writeJson(DISMISSED_SETTLEMENTS_KEY, ids);
 }
+
+/**
+ * Forget what this phone learned about the signed-out account: the merchant
+ * names and budgets it remembered, which captures wait in Review, dismissed
+ * duplicate and fuel prompts, and the cached readings of bank alerts (which
+ * hold the alerts' own text).
+ *
+ * The processed and rejected markers stay. They are hashes of alerts, not
+ * their content, and dropping them would let alerts still in the tray be
+ * captured a second time on the next scan.
+ */
+export function forgetAccountMemory(): void {
+  for (const key of [
+    VENDOR_MAP_KEY,
+    REVIEW_QUEUE_KEY,
+    DISMISSED_DUPS_KEY,
+    AI_CACHE_KEY,
+    RESOLVED_FUEL_HOLDS_KEY,
+    DISMISSED_SETTLEMENTS_KEY,
+  ]) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Storage unavailable: there is nothing to forget.
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(REVIEW_QUEUE_EVENT));
+  }
+}

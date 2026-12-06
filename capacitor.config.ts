@@ -26,10 +26,9 @@ const config: CapacitorConfig = {
     //
     // Note this is read by `cap sync`, which is a SEPARATE process from
     // `vite build` — vite setting NODE_ENV=production for itself does not
-    // reach here. CI (.github/workflows/build-android.yml) only ever runs
-    // `assembleDebug`, so today this is effectively always on. To produce a
-    // locked-down APK the sync step itself must be run as
-    // `NODE_ENV=production npx cap sync android`.
+    // reach here. The APK CI publishes is synced with NODE_ENV=production, so
+    // the copy on people's phones cannot be inspected. To measure something
+    // on a real device, build locally without it (npm run cap:build).
     webContentsDebuggingEnabled: process.env.NODE_ENV !== 'production'
   }
 };

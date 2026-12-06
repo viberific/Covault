@@ -605,6 +605,38 @@ public class CovaultNotificationPlugin extends Plugin {
     }
 
     /**
+     * Forget what this phone holds about the account that just signed out.
+     *
+     * The home-screen widget kept drawing the last account's spending after
+     * sign-out, and after the account was deleted, because nothing told it
+     * otherwise. Its snapshot, the optimistic deltas, and the merchant rules,
+     * skip rules and recurring charges mirrored for the listener all describe
+     * one household and go together. The widget is redrawn at once so it
+     * shows its empty state rather than waiting for its next timer.
+     *
+     * The pending capture queue is deliberately left alone: anything in it
+     * arrived after the last drain and is a purchase nobody has filed yet.
+     */
+    @PluginMethod
+    public void clearAccountData(PluginCall call) {
+        try {
+            getContext().getSharedPreferences("covault_prefs", 0)
+                .edit()
+                .remove(WidgetDeltaStore.SNAPSHOT_KEY)
+                .remove(WidgetDeltaStore.DELTAS_KEY)
+                .remove(WidgetDeltaStore.RULES_KEY)
+                .remove(NotificationListener.SKIP_RULES_KEY)
+                .remove(NotificationListener.RECURRING_CHARGES_KEY)
+                .commit();
+            CovaultWidgetProvider.clearFocus(getContext());
+            CovaultWidgetProvider.updateAll(getContext());
+        } catch (Exception e) {
+            Log.w(TAG, "clearAccountData failed", e);
+        }
+        call.resolve();
+    }
+
+    /**
      * Turn tray suppression on or off.
      *
      * When on, the listener dismisses a bank's own notification once it has

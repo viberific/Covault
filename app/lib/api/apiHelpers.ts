@@ -1,5 +1,6 @@
 // App/Lib/Api/apiHelpers.ts
 import { supabase, supabaseAnonKey, supabaseUrl } from './supabase';
+import { fetchWithTimeout } from './fetchWithTimeout';
 
 export const REST_BASE = `${supabaseUrl}/rest/v1`;
 
@@ -101,7 +102,7 @@ export const restFetch = async (
   init: RequestInit = {},
 ): Promise<Response> => {
   const authHeaders = await getAuthHeaders();
-  return fetch(`${REST_BASE}${pathAndQuery}`, {
+  return fetchWithTimeout(`${REST_BASE}${pathAndQuery}`, {
     ...init,
     headers: { ...authHeaders, ...(init.headers as Record<string, string> | undefined) },
   });

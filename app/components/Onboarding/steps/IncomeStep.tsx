@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import OnboardingStepShell from './OnboardingStepShell';
+import { parseManualAmount } from '../../../lib/money/manualAmount';
 
 interface IncomeStepProps {
   isSharedAccount: boolean;
@@ -31,11 +32,13 @@ const IncomeStep: React.FC<IncomeStepProps> = ({
 }) => {
   const [value, setValue] = useState('');
 
-  const parsed = parseFloat(value);
-  const isValid = !Number.isNaN(parsed) && parsed > 0;
+  // The whole value must be an amount — "12abc" is not $12, and 1e9 is not
+  // an income anybody typed on purpose.
+  const parsed = parseManualAmount(value.trim());
+  const isValid = parsed !== null;
 
   const commit = () => {
-    if (!isValid) return;
+    if (parsed === null) return;
     onSave(parsed);
     onNext();
   };

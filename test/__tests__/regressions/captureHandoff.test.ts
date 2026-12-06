@@ -40,6 +40,7 @@ vi.mock('../../../app/lib/native/covaultNotification', () => ({
 }));
 
 import { drainQueuedNotifications, PENDING_CAPTURE_STASH_KEY } from '../../../app/lib/capture/pendingCaptureQueue';
+import { CaptureNotSavedError } from '../../../app/lib/capture/captureNotSavedError';
 
 const costco = {
   rawNotification: 'Purchase of $184.32 at COSTCO WHOLESALE #543',
@@ -112,6 +113,45 @@ describe('handing the native capture queue to the pipeline', () => {
     expect(parked()).toHaveLength(0);
   });
 
+  it('keeps a purchase that could not be saved for as many launches as it takes', async () => {
+    // Opened repeatedly with no signal: each attempt reaches the save and the
+    // save fails. That is not a capture that crashes the pipeline, and giving
+    // up on it after three tries used to throw the purchase away.
+    drainPendingNotifications.mockResolvedValue({ notifications: [costco] });
+    const offline = async () => { throw new CaptureNotSavedError('Failed to fetch'); };
+
+    await drainQueuedNotifications(offline);
+    drainPendingNotifications.mockResolvedValue({ notifications: [] });
+    for (let launch = 0; launch < 6; launch++) await drainQueuedNotifications(offline);
+    expect(parked()).toHaveLength(1);
+
+    // Back online: it is saved once and released.
+    const saved: any[] = [];
+    await drainQueuedNotifications(async (e) => { saved.push(e); });
+    expect(saved).toEqual([costco]);
+    expect(parked()).toHaveLength(0);
+  });
+
+  it('never replays one account’s waiting purchase for another account', async () => {
+    // Drained while Alex was signed in, and failed to save.
+    drainPendingNotifications.mockResolvedValue({ notifications: [costco] });
+    await drainQueuedNotifications(async () => { throw new Error('offline'); }, 'alex');
+    expect(parked()).toHaveLength(1);
+
+    // Sam signs in on the same phone: nothing of Alex's is filed under Sam.
+    drainPendingNotifications.mockResolvedValue({ notifications: [] });
+    const samSaw: any[] = [];
+    await drainQueuedNotifications(async (e) => { samSaw.push(e); }, 'sam');
+    expect(samSaw).toEqual([]);
+    expect(parked()).toHaveLength(1);
+
+    // Alex signs back in and gets it.
+    const alexSaw: any[] = [];
+    await drainQueuedNotifications(async (e) => { alexSaw.push(e); }, 'alex');
+    expect(alexSaw).toEqual([costco]);
+    expect(parked()).toHaveLength(0);
+  });
+
   it('processes a batch in the order it arrived', async () => {
     const second = { ...costco, amount: 12.5, timestamp: costco.timestamp + 60_000 };
     drainPendingNotifications.mockResolvedValue({ notifications: [costco, second] });
@@ -139,12 +179,12 @@ describe('the drain never runs before there is a user', () => {
   );
 
   it('guards the launch drain on a restored session', () => {
-    expect(hook).toMatch(/if \(user\?\.id\) void drainQueuedNotifications\(handleEvent\)/);
+    expect(hook).toMatch(/if \(user\?\.id\) void drainQueuedNotifications\(handleEvent, user\.id\)/);
   });
 
   it('guards the resume drain too', () => {
     expect(hook).toMatch(
-      /if \(!user\?\.id\) return;\s*\n\s*void drainQueuedNotifications\(handleEvent\)/,
+      /if \(!user\?\.id\) return;\s*\n\s*void drainQueuedNotifications\(handleEvent, user\.id\)/,
     );
   });
 

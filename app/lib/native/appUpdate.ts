@@ -15,8 +15,14 @@ import { log } from '../observability/log';
  * ever goes up.
  */
 
-const RELEASES_LATEST_URL =
-  'https://api.github.com/repos/blofstedt/Covault/releases/latest';
+/**
+ * The repository CI actually publishes releases to. This used to name the
+ * account the project lived under before it moved, which only kept working
+ * while GitHub redirected the old name — and whoever holds that old name could
+ * have answered this request instead.
+ */
+export const RELEASES_LATEST_URL =
+  'https://api.github.com/repos/viberific/Covault/releases/latest';
 
 export interface AvailableUpdate {
   /** Android versionCode of the release — the CI run number. */
@@ -32,6 +38,12 @@ export interface AvailableUpdate {
    * native code they were built against. A phone only ever applies its own.
    */
   webBundles: Record<string, string>;
+  /**
+   * The signature published beside each web bundle, keyed the same way. A
+   * bundle without one is never applied: the phone checks it against the key
+   * the installed app itself was signed with before unpacking anything.
+   */
+  webBundleSignatures: Record<string, string>;
 }
 
 /**
@@ -43,6 +55,15 @@ export interface AvailableUpdate {
 export function parseWebBundleName(name: unknown): string | null {
   if (typeof name !== 'string') return null;
   const match = /^covault-web-([0-9a-f]{6,64})\.zip$/.exec(name.trim());
+  return match ? match[1] : null;
+}
+
+/**
+ * `covault-web-<nativeHash>.zip.sig` → the fingerprint of the bundle it signs.
+ */
+export function parseWebBundleSignatureName(name: unknown): string | null {
+  if (typeof name !== 'string') return null;
+  const match = /^covault-web-([0-9a-f]{6,64})\.zip\.sig$/.exec(name.trim());
   return match ? match[1] : null;
 }
 
@@ -75,6 +96,7 @@ export function parseRelease(raw: unknown): AvailableUpdate | null {
   const assets = Array.isArray(release.assets) ? release.assets : [];
   let apkUrl: string | null = null;
   const webBundles: Record<string, string> = {};
+  const webBundleSignatures: Record<string, string> = {};
   for (const asset of assets) {
     if (!asset || typeof asset !== 'object') continue;
     const entry = asset as Record<string, unknown>;
@@ -86,7 +108,12 @@ export function parseRelease(raw: unknown): AvailableUpdate | null {
       continue;
     }
     const hash = parseWebBundleName(entry.name);
-    if (hash) webBundles[hash] = url;
+    if (hash) {
+      webBundles[hash] = url;
+      continue;
+    }
+    const signed = parseWebBundleSignatureName(entry.name);
+    if (signed) webBundleSignatures[signed] = url;
   }
   if (!apkUrl) return null;
 
@@ -99,6 +126,7 @@ export function parseRelease(raw: unknown): AvailableUpdate | null {
     apkUrl,
     notes: body,
     webBundles,
+    webBundleSignatures,
   };
 }
 
@@ -116,6 +144,21 @@ export function selectWebBundle(
 ): string | null {
   if (!update || !nativeHash) return null;
   return update.webBundles[nativeHash] ?? null;
+}
+
+/**
+ * Where the signature for this phone's web bundle is published, or null.
+ *
+ * Null means the bundle is not applied at all. An unsigned bundle is exactly
+ * what someone other than this project would publish, so there is no "apply it
+ * anyway" fallback.
+ */
+export function selectWebBundleSignature(
+  update: AvailableUpdate | null,
+  nativeHash: string,
+): string | null {
+  if (!update || !nativeHash) return null;
+  return update.webBundleSignatures?.[nativeHash] ?? null;
 }
 
 /**

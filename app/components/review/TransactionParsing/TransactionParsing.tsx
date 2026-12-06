@@ -26,6 +26,7 @@ import { selectAwaitingReview, countHiddenRefunds, selectRecentlyAutoFiled } fro
 import { useCurrentDay } from '../../../hooks/useCurrentDay';
 import { toVendorKey } from '../../../lib/capture/deviceTransactionParser';
 import { dedupeByCategory } from '../../../lib/vendors/vendorRuleScope';
+import { isSettledChoiceForMixedShop } from '../quickFileChoices';
 import { dismissCaptureNotification } from '../../../lib/native/appNotifications';
 import { reviewWriteFailureMessage } from '../../../lib/capture/reviewWriteFeedback';
 import CaptureHealthCard from './CaptureHealthCard';
@@ -33,6 +34,16 @@ import { useCaptureHealth } from '../useCaptureHealth';
 import UnsettledHoldsCard from './UnsettledHoldsCard';
 import { holdsToAsk, forgetHold, pruneHolds, type PendingHold } from '../../../lib/capture/pendingHold';
 import { openNotificationSettings, openAppInfo } from '../../../lib/native/covaultNotification';
+
+/** How many rows a `return=representation` write says it changed. */
+async function changedRowCount(res: Response): Promise<number> {
+  try {
+    const rows = JSON.parse(await res.text());
+    return Array.isArray(rows) ? rows.length : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** Delay (ms) after scanning to allow notification processing before reloading data */
 const SCAN_PROCESSING_DELAY_MS = 2000;
@@ -392,11 +403,18 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       try {
         const res = await restFetch(`/transactions?id=eq.${txId}`, {
           method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
+          headers: { Prefer: 'return=representation' },
           body: JSON.stringify(buildFilePayload(extra)),
         });
-        outcome = res.ok ? 'success' : 'rejected';
-        if (!res.ok) log.warn('[TransactionParsing] file caught transaction failed:', res.status);
+        // A 200 that changed no row is not a filing: the database answers an
+        // update of a purchase that is gone, or not this account's, with
+        // success and an empty list. Reading the rows back is what tells the
+        // two apart, the same check an edit already makes.
+        const changed = res.ok ? await changedRowCount(res) : 0;
+        outcome = changed > 0 ? 'success' : 'rejected';
+        if (outcome !== 'success') {
+          log.warn('[TransactionParsing] file caught transaction failed:', res.status, 'rows:', changed);
+        }
       } catch (err) {
         log.warn('[TransactionParsing] file caught transaction failed:', err);
       }
@@ -431,11 +449,12 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
           try {
             const res = await restFetch(`/transactions?id=eq.${id}`, {
               method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
+              headers: { Prefer: 'return=representation' },
               body: JSON.stringify(buildUndoPayload(budget)),
             });
-            if (!res.ok) log.warn('[TransactionParsing] undo file failed:', res.status);
-            return res.ok;
+            const undone = res.ok && (await changedRowCount(res)) > 0;
+            if (!undone) log.warn('[TransactionParsing] undo file failed:', res.status);
+            return undone;
           } catch (err) {
             log.warn('[TransactionParsing] undo file failed:', err);
             return false;
@@ -627,6 +646,25 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
         if ((await fileCaughtTransaction(tx.id, { budget: 'Other' })) !== 'success') return false;
         onToast?.({
           message: `Filed ${tx.vendor} as Other`,
+          tone: 'info',
+          subject: { transactionId: tx.id, vendor: tx.vendor },
+          action: {
+            label: 'Undo',
+            run: () => { void restoreCaughtTransactions([{ id: tx.id, budget: previousBudget }]); },
+          },
+        });
+        return true;
+      }
+
+      // A shop already filed two ways, and this is one of its answers: file
+      // this purchase only. Writing it back as the shop's rule would flip the
+      // shop to whatever was picked last, and the next purchase there would
+      // auto-file under it. See ../quickFileChoices.ts.
+      if (isSettledChoiceForMixedShop(existingRulesFor(tx.vendor), budgets, budgetId)) {
+        const previousBudget = budgetNameOf(tx);
+        if ((await fileCaughtTransaction(tx.id, name ? { budget: name } : {})) !== 'success') return false;
+        onToast?.({
+          message: `Filed ${tx.vendor} as ${name ?? ''}`,
           tone: 'info',
           subject: { transactionId: tx.id, vendor: tx.vendor },
           action: {

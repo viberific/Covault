@@ -355,23 +355,36 @@ CREATE FUNCTION public.link_partner_by_code(p_code text)
 AS $function$
 DECLARE
   v_me uuid := auth.uid();
-  v_my_name text; v_my_email text;
-  v_other_id uuid; v_other_name text; v_other_email text;
+  v_my_name text; v_my_email text; v_my_old uuid;
+  v_other_id uuid; v_other_name text; v_other_email text; v_other_old uuid;
 BEGIN
   IF v_me IS NULL THEN RAISE EXCEPTION 'Not authenticated'; END IF;
   IF p_code IS NULL OR btrim(p_code) = '' THEN RAISE EXCEPTION 'Invalid or expired link code'; END IF;
-  SELECT s.name, s.email INTO v_my_name, v_my_email FROM public.settings s WHERE s.user_id = v_me;
-  UPDATE public.settings s
-     SET partner_id = v_me, partner_name = v_my_name, partner_email = v_my_email,
-         link_code = NULL, link_code_expires_at = NULL
+  SELECT s.name, s.email, s.partner_id INTO v_my_name, v_my_email, v_my_old
+    FROM public.settings s WHERE s.user_id = v_me;
+  SELECT s.user_id, s.partner_id INTO v_other_id, v_other_old
+    FROM public.settings s
    WHERE upper(s.link_code) = upper(btrim(p_code))
      AND s.link_code_expires_at > now()
      AND s.user_id <> v_me
-  RETURNING s.user_id, s.name, s.email INTO v_other_id, v_other_name, v_other_email;
+   FOR UPDATE;
   IF v_other_id IS NULL THEN RAISE EXCEPTION 'Invalid or expired link code'; END IF;
+  UPDATE public.settings s
+     SET partner_id = v_me, partner_name = v_my_name, partner_email = v_my_email,
+         link_code = NULL, link_code_expires_at = NULL
+   WHERE s.user_id = v_other_id
+  RETURNING s.name, s.email INTO v_other_name, v_other_email;
   UPDATE public.settings s
      SET partner_id = v_other_id, partner_name = v_other_name, partner_email = v_other_email
    WHERE s.user_id = v_me;
+  -- A previous partner of either side who still points back is released, so
+  -- they are not left believing they share a vault with someone who moved on.
+  -- Only a row that points back is touched, as in unlink_partner.
+  UPDATE public.settings s
+     SET partner_id = NULL, partner_name = NULL, partner_email = NULL
+   WHERE s.user_id IN (v_my_old, v_other_old)
+     AND s.user_id NOT IN (v_me, v_other_id)
+     AND s.partner_id IN (v_me, v_other_id);
   RETURN QUERY SELECT v_other_id, v_other_name, v_other_email;
 END;
 $function$;
@@ -391,59 +404,6 @@ AS $function$
 $function$;
 
 COMMENT ON FUNCTION public.linked_partner_id() IS 'The mutually-confirmed partner of the calling user, or NULL. SECURITY DEFINER because confirming the other row points back requires reading it. Every partner SELECT policy goes through this - a one-sided partner_id is not a link.';
-
--- Not a SECURITY DEFINER function, so RLS still applies inside it: a caller
--- passing someone else's user id gets no rows back.
-CREATE FUNCTION public.match_vendor(p_user_id uuid, p_raw_vendor text)
- RETURNS TABLE(rule_id text, proper_name text, category_id text, category_name text, confidence double precision, match_type text)
- LANGUAGE plpgsql
- SET search_path TO 'public', 'pg_temp'
-AS $function$
-DECLARE
-  v_key text;
-BEGIN
-  v_key := lower(regexp_replace(p_raw_vendor, '[^a-z0-9]', '', 'g'));
-
-  -- 1. Exact match
-  RETURN QUERY
-    SELECT o.id::text, o.proper_name, o.category_id, o.category_id,
-           0.95, 'exact'
-      FROM overrides o
-     WHERE o.user_id = p_user_id
-       AND (lower(regexp_replace(o.match_key, '[^a-z0-9]', '', 'g')) = v_key
-            OR lower(regexp_replace(o.proper_name, '[^a-z0-9]', '', 'g')) = v_key)
-     LIMIT 1;
-
-  IF FOUND THEN RETURN; END IF;
-
-  -- 2. Prefix match
-  RETURN QUERY
-    SELECT o.id::text, o.proper_name, o.category_id, o.category_id,
-           0.75, 'prefix'
-      FROM overrides o
-     WHERE o.user_id = p_user_id
-       AND (v_key LIKE lower(regexp_replace(o.match_key, '[^a-z0-9]', '', 'g')) || '%'
-            OR lower(regexp_replace(o.match_key, '[^a-z0-9]', '', 'g')) LIKE v_key || '%')
-     LIMIT 1;
-
-  IF FOUND THEN RETURN; END IF;
-
-  -- 3. Contains match
-  RETURN QUERY
-    SELECT o.id::text, o.proper_name, o.category_id, o.category_id,
-           0.55, 'contains'
-      FROM overrides o
-     WHERE o.user_id = p_user_id
-       AND (v_key LIKE '%' || lower(regexp_replace(o.match_key, '[^a-z0-9]', '', 'g')) || '%'
-            OR lower(regexp_replace(o.match_key, '[^a-z0-9]', '', 'g')) LIKE '%' || v_key || '%')
-     LIMIT 1;
-
-  IF FOUND THEN RETURN; END IF;
-
-  -- No match
-  RETURN QUERY SELECT NULL::text, NULL::text, NULL::text, NULL::text, 0.0, 'none';
-END;
-$function$;
 
 CREATE FUNCTION public.partner_month_summary(p_month text)
  RETURNS TABLE(share_level text, budget text, total numeric)
@@ -798,7 +758,6 @@ REVOKE ALL ON FUNCTION public.generate_transaction_hash(p_amount numeric, p_vend
 REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.link_partner_by_code(p_code text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.linked_partner_id() FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.match_vendor(p_user_id uuid, p_raw_vendor text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.partner_month_summary(p_month text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.partner_monthly_income() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.partner_share_level() FROM PUBLIC, anon, authenticated, service_role;
@@ -827,7 +786,6 @@ GRANT EXECUTE ON FUNCTION public.refresh_community_rules() TO service_role;
 -- of them can read past RLS.
 GRANT EXECUTE ON FUNCTION public.server_now() TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.generate_transaction_hash(p_amount numeric, p_vendor text, p_date date) TO PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.match_vendor(p_user_id uuid, p_raw_vendor text) TO PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.update_updated_at_column() TO PUBLIC, anon, authenticated, service_role;
 
 

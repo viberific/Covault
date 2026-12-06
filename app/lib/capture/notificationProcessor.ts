@@ -45,6 +45,7 @@ import { getLocalToday, parseLocalDate, toLocalIsoDay } from '../time/dateUtils'
 import { extractWithAI, type AIExtractionResult } from '../ai/aiExtractor';
 import { canAutoAcceptCapture } from './notificationAutoAccept';
 import { insertNotificationTransaction } from './notificationPersistence';
+import { CaptureNotSavedError } from './captureNotSavedError';
 import { lookupCommunityRule } from '../vendors/communityRules';
 import type { Transaction } from '../../types';
 import { amountsAgree } from '../transactions/duplicateCharge';
@@ -332,6 +333,7 @@ function evictExpiredCacheEntries(): void {
 /** Exposed for testing: clear the in-memory dedup cache */
 export function _clearDedupCacheForTesting(): void {
   recentlyProcessedCache.clear();
+  inFlightPurchaseKeys.clear();
 }
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -1947,15 +1949,19 @@ async function processNotificationWithAIImpl(
   );
 
   if (txError) {
+    // Thrown, not returned. A returned result read as "handled" to the queue
+    // that parked this capture, which then released it — and with the bank's
+    // alert already dismissed, a failed save destroyed the purchase outright.
+    // Thrown, it stays parked and is retried; the captured marker below is
+    // only written after a save that worked, so the retry is not mistaken for
+    // a duplicate.
     log.error('[AI pipeline] Error inserting transaction:', txError);
-    return {
-      processed: true,
-      isTransaction: true,
-      vendor: finalVendorName,
-      amount,
-      rejectionReason: 'Failed to save transaction',
-      bankName: input.bankName,
-    };
+    // The claim says "another invocation is inserting this purchase". Left in
+    // place after a failed insert, it made the retry — a resume drain in the
+    // same session — read as a duplicate of the attempt that failed, return
+    // normally, and release the capture after all.
+    releasePurchase(purchaseKey);
+    throw new CaptureNotSavedError(txError.message || 'insert failed');
   }
 
   // ── Step 6b: Post-insert race-recovery ──

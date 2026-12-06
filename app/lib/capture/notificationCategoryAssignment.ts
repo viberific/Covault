@@ -8,6 +8,7 @@ import { decideMerchantRuleChoice, distinctCategories, merchantRuleScope } from 
 import { findFirstMatchingVendorRules } from '../vendors/vendorRuleMatching';
 import { findVendorMapMatch } from '../vendors/vendorMapMatching';
 import { scoreVendorMatch, toMatchKey } from '../vendors/vendorMatchConfidence';
+import { BRANCH_RULE_CONFIDENCE, findMerchantBranchRule } from '../vendors/merchantBranchRule';
 
 export interface VendorRuleRow {
   category_id: string;
@@ -322,6 +323,30 @@ export async function assignCaptureCategory(
         log.debug(
           `[AI pipeline] ${vendor} matched an Other rule for this branch, but the rest of the ` +
           `chain agrees on ${categoryName} — using that instead, still routed to review`,
+        );
+      }
+    }
+
+    // ── 5a-i-c: a new branch of a merchant the household has settled ──
+    //
+    // Nothing matched this exact spelling, but it is a known merchant's name
+    // with a branch after it ("Real Canadian Superstore Shawnessy"), and the
+    // household's own rules for that merchant agree across at least two
+    // branches. See app/lib/vendors/merchantBranchRule.ts for what is refused.
+    // The user's own rules only: this runs before anything borrowed.
+    if (!categoryId && !overrideRuleConflict) {
+      const { data } = await dependencies.vendorRules;
+      const branch = findMerchantBranchRule(vendor, data || []);
+      const branchCat = branch
+        ? availableCategories.find((c) => c.name.toLowerCase() === branch.category.toLowerCase())
+        : undefined;
+      if (branch && branchCat) {
+        categoryId = branchCat.id;
+        categoryName = branchCat.name;
+        if (branch.rule.proper_name) displayVendor = branch.rule.proper_name;
+        overrideMatchConfidence = BRANCH_RULE_CONFIDENCE;
+        log.debug(
+          `[AI pipeline] ${vendor} is a branch of ${displayVendor}, whose rules agree on ${categoryName}`,
         );
       }
     }

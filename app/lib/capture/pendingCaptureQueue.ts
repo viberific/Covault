@@ -24,6 +24,7 @@
 import { log } from '../observability/log';
 import { covaultNotification } from '../native/covaultNotification';
 import type { TransactionDetectedEvent } from '../native/covaultNotification';
+import { CaptureNotSavedError } from './captureNotSavedError';
 
 /** Where a drained batch waits while it is being processed. */
 export const PENDING_CAPTURE_STASH_KEY = 'covault_capture_handoff';
@@ -41,6 +42,13 @@ interface StashedCapture {
   /** How many times processing it has been started. */
   attempts: number;
   event: TransactionDetectedEvent;
+  /**
+   * The account signed in when the batch was drained. A parked capture is
+   * only ever replayed for that account, so someone else signing in on this
+   * phone never has the last person's purchases filed under their name.
+   * Absent on entries parked before this existed, which any account replays.
+   */
+  ownerId?: string;
 }
 
 let idCounter = 0;
@@ -81,11 +89,28 @@ function writeStash(rows: StashedCapture[]): void {
 }
 
 /** Park a freshly drained batch, before any of it is processed. */
-function park(events: TransactionDetectedEvent[]): StashedCapture[] {
+function park(events: TransactionDetectedEvent[], ownerId: string | undefined): StashedCapture[] {
   const now = Date.now();
-  const rows = events.map((event) => ({ id: newId(), at: now, attempts: 1, event }));
+  const rows = events.map((event) => ({ id: newId(), at: now, attempts: 1, event, ownerId }));
   writeStash([...readStash(), ...rows]);
   return rows;
+}
+
+/**
+ * Take back the attempt this run counted against an entry.
+ *
+ * Used when the save itself failed. The attempt limit exists for a capture
+ * that crashes the pipeline every time; a purchase that could not be written
+ * because the phone was offline is not one of those, and counting it meant
+ * opening the app three times without signal threw the purchase away. The
+ * age limit still bounds how long it is kept.
+ */
+function uncount(id: string): void {
+  const rows = readStash();
+  const row = rows.find((r) => r.id === id);
+  if (!row) return;
+  row.attempts = Math.max(0, (Number(row.attempts) || 0) - 1);
+  writeStash(rows);
 }
 
 /** Forget one entry, because the pipeline has now had it. */
@@ -100,27 +125,49 @@ function release(id: string): void {
  * bumped. Entries past the attempt or age limit are dropped here rather than
  * retried on every launch for ever.
  */
-function takeParked(): StashedCapture[] {
+function takeParked(ownerId: string | undefined): StashedCapture[] {
   const rows = readStash();
   if (rows.length === 0) return [];
 
   const now = Date.now();
   const kept: StashedCapture[] = [];
+  const mine: StashedCapture[] = [];
   let abandoned = 0;
   for (const row of rows) {
+    const belongsElsewhere = !!row.ownerId && !!ownerId && row.ownerId !== ownerId;
+    if (belongsElsewhere) {
+      // Someone else's purchase: kept for them, untouched, until it ages out.
+      if (now - (Number(row.at) || 0) > MAX_AGE_MS) {
+        abandoned += 1;
+      } else {
+        kept.push(row);
+      }
+      continue;
+    }
     const attempts = Number(row.attempts) || 0;
     const at = Number(row.at) || 0;
     if (attempts >= MAX_ATTEMPTS || now - at > MAX_AGE_MS) {
       abandoned += 1;
       continue;
     }
-    kept.push({ ...row, attempts: attempts + 1 });
+    const retried = { ...row, attempts: attempts + 1 };
+    kept.push(retried);
+    mine.push(retried);
   }
   if (abandoned > 0) {
     log.warn('[capture] Abandoning', abandoned, 'parked capture(s) that never processed');
   }
   writeStash(kept);
-  return kept;
+  return mine;
+}
+
+/**
+ * Drop every capture parked for this account. Only for an account that has
+ * been deleted: its purchases have nowhere left to go, and the alert text in
+ * them is the account's data.
+ */
+export function discardParkedCapturesFor(ownerId: string): void {
+  writeStash(readStash().filter((row) => row.ownerId !== ownerId));
 }
 
 type CaptureHandler = (event: TransactionDetectedEvent) => Promise<void>;
@@ -134,14 +181,15 @@ async function processBatch(rows: StashedCapture[], handleEvent: CaptureHandler)
       release(row.id);
     } catch (e) {
       // Left parked deliberately, so the next launch tries again.
+      if (e instanceof CaptureNotSavedError) uncount(row.id);
       log.warn('[capture] Could not process a captured notification; it stays parked:', e);
     }
   }
 }
 
-async function runDrain(handleEvent: CaptureHandler): Promise<void> {
+async function runDrain(handleEvent: CaptureHandler, ownerId: string | undefined): Promise<void> {
   // Leftovers first, so captures are processed in the order they arrived.
-  await processBatch(takeParked(), handleEvent);
+  await processBatch(takeParked(ownerId), handleEvent);
 
   if (!covaultNotification?.drainPendingNotifications) return;
 
@@ -155,7 +203,7 @@ async function runDrain(handleEvent: CaptureHandler): Promise<void> {
   if (!notifications?.length) return;
 
   log.debug('[capture] Draining', notifications.length, 'queued notification(s)');
-  await processBatch(park(notifications), handleEvent);
+  await processBatch(park(notifications, ownerId), handleEvent);
 }
 
 let inFlight: Promise<void> = Promise.resolve();
@@ -170,11 +218,15 @@ let inFlight: Promise<void> = Promise.resolve();
  * Serialised: launch and resume can both ask at once, and two drains running
  * together would interleave their parked entries.
  */
-export function drainQueuedNotifications(handleEvent: CaptureHandler): Promise<void> {
+export function drainQueuedNotifications(
+  handleEvent: CaptureHandler,
+  /** The signed-in account the captures will be filed under. */
+  ownerId?: string,
+): Promise<void> {
   inFlight = inFlight
     .catch(() => {})
     .then(() =>
-      runDrain(handleEvent).catch((e) => {
+      runDrain(handleEvent, ownerId).catch((e) => {
         log.warn('[capture] Could not drain queued notifications:', e);
       }),
     );

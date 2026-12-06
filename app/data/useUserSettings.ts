@@ -1,5 +1,6 @@
 // app/data/useUserSettings.ts
 import { log } from '../lib/observability/log';
+import { fetchWithTimeout } from '../lib/api/fetchWithTimeout';
 import { useCallback, useEffect, useRef } from 'react';
 import { REST_BASE, getAuthHeaders, restFetch, DEFAULT_MONTHLY_INCOME } from '../lib/api/apiHelpers';
 import { persistSetting } from '../lib/settings/persistSetting';
@@ -94,7 +95,7 @@ async function persistBudgetRow(
   let patchRes: Response | null = null;
   let patchBody = '';
   for (const patchUrl of patchQueries) {
-    patchRes = await fetch(patchUrl, {
+    patchRes = await fetchWithTimeout(patchUrl, {
       method: 'PATCH',
       headers: patchHeaders,
       body: JSON.stringify({ amount: choice.limit, Visible: choice.visible }),
@@ -102,7 +103,7 @@ async function persistBudgetRow(
     patchBody = await patchRes.text();
     if (patchRes.ok) break;
 
-    patchRes = await fetch(patchUrl, {
+    patchRes = await fetchWithTimeout(patchUrl, {
       method: 'PATCH',
       headers: patchHeaders,
       body: JSON.stringify({
@@ -127,7 +128,7 @@ async function persistBudgetRow(
     ...headers,
     Prefer: 'return=representation',
   };
-  let postRes = await fetch(`${REST_BASE}/budgets`, {
+  let postRes = await fetchWithTimeout(`${REST_BASE}/budgets`, {
     method: 'POST',
     headers: postHeaders,
     body: JSON.stringify({
@@ -140,7 +141,7 @@ async function persistBudgetRow(
   let postBody = await postRes.text();
 
   if (!postRes.ok) {
-    postRes = await fetch(`${REST_BASE}/budgets`, {
+    postRes = await fetchWithTimeout(`${REST_BASE}/budgets`, {
       method: 'POST',
       headers: postHeaders,
       body: JSON.stringify({

@@ -257,6 +257,12 @@ export interface CovaultNotificationPlugin {
    */
   updateWidget(options: { snapshot: string; rules: string; autoFile: boolean }): Promise<void>;
 
+  /**
+   * Forget the signed-out account's widget figures and the rules mirrored to
+   * the listener. Leaves the pending capture queue alone.
+   */
+  clearAccountData(): Promise<void>;
+
   // Our event: emits whenever a transaction notification is detected
   addListener(
     eventName: 'transactionDetected',
@@ -749,6 +755,21 @@ export async function pushWidgetSnapshot(
     });
   } catch (e) {
     log.debug('[covaultNotification] updateWidget unavailable:', e);
+  }
+}
+
+/**
+ * Clear the home-screen widget and the account's mirrored rules. Silent on
+ * web and on an APK built before the native method existed.
+ */
+export async function clearAccountDataOnPhone(
+  plugin: CovaultNotificationPlugin | null = covaultNotification,
+): Promise<void> {
+  if (!plugin) return;
+  try {
+    await plugin.clearAccountData();
+  } catch (e) {
+    log.debug('[covaultNotification] clearAccountData unavailable:', e);
   }
 }
 

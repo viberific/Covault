@@ -4,6 +4,7 @@ import OnboardingStepShell from './OnboardingStepShell';
 import { getBudgetIcon } from '../../common/getBudgetIcon';
 import { getBudgetColor } from '../../../lib/budgets/budgetColors';
 import { formatCurrency } from '../../../lib/money/formatCurrency';
+import { parseManualAmount } from '../../../lib/money/manualAmount';
 import {
   allocationTotal,
   allocationTotalWith,
@@ -72,8 +73,8 @@ const BudgetLimitsStep: React.FC<BudgetLimitsStepProps> = ({
       return next;
     });
     if (raw === undefined || raw === '') return;
-    const limit = parseFloat(raw);
-    if (Number.isNaN(limit) || limit <= 0) return;
+    const limit = parseManualAmount(raw.trim());
+    if (limit === null) return;
     const nextTotal = allocationTotalWith(budgets, hiddenCategories, budget.id, limit);
     // The same rule the settings screen follows: only a change that pushes
     // further past the income is refused, so nobody can be stuck over the line

@@ -453,13 +453,13 @@ export const useNotificationListener = ({
         // dropped for having nobody to file it under, with the bank's own alert
         // already dismissed and the queue already cleared. The effect re-runs
         // when the session lands, and drains then.
-        if (user?.id) void drainQueuedNotifications(handleEvent);
+        if (user?.id) void drainQueuedNotifications(handleEvent, user.id);
 
         // Also drain when the app comes back to the foreground, so a purchase
         // made while it sat in the background shows up without a manual scan.
         const resumeHandle = await CapApp.addListener('resume', () => {
           if (!user?.id) return;
-          void drainQueuedNotifications(handleEvent);
+          void drainQueuedNotifications(handleEvent, user.id);
         });
         if (cancelled) {
           // The effect was torn down during that await — a sign-out, or a new

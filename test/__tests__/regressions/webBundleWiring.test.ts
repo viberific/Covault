@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseWebBundleName } from '../../../app/lib/native/appUpdate';
+import { parseWebBundleName, parseWebBundleSignatureName } from '../../../app/lib/native/appUpdate';
 
 /**
  * A background web update is four files agreeing with each other across three
@@ -36,6 +36,37 @@ describe('the published bundle name', () => {
   it('is named with the same script the APK is fingerprinted with', () => {
     expect(workflow).toContain('node scripts/native-hash.mjs');
     expect(syncScript).toContain('native-hash.mjs');
+  });
+});
+
+describe('the bundle signature', () => {
+  it('is published beside the bundle under the name the app parses', () => {
+    expect(workflow).toContain('echo "WEB_BUNDLE_SIG=${WEB_BUNDLE}.sig"');
+    expect(workflow).toContain('"$WEB_BUNDLE" "$WEB_BUNDLE_SIG"');
+    expect(parseWebBundleSignatureName('covault-web-0123456789ab.zip.sig')).toBe('0123456789ab');
+  });
+
+  it('is made with the same key that signs the APK, and checked before publishing', () => {
+    expect(workflow).toContain('-srckeystore "$KEYSTORE_PATH"');
+    expect(workflow).toContain('openssl dgst -sha256 -sign');
+    expect(workflow).toContain('openssl dgst -sha256 -verify');
+  });
+
+  it('is checked on the phone before anything is unpacked', () => {
+    const stage = plugin.slice(plugin.indexOf('public void stageWebBundle'));
+    const checked = stage.indexOf('isSignedByThisApp(zip, signatureUrl)');
+    const unpacked = stage.indexOf('unzip(zip, target)');
+    expect(checked).toBeGreaterThan(-1);
+    expect(unpacked).toBeGreaterThan(checked);
+    // SHA-256 over the whole file, against the installed app's own certificate.
+    expect(plugin).toContain('"SHA256withRSA"');
+    expect(plugin).toContain('getApkContentsSigners()');
+  });
+
+  it('is asked for by the app, which applies nothing without one', () => {
+    const hook = read('app/hooks/useAppUpdate.ts');
+    expect(hook).toContain('stageWebBundle({ id, version, signatureUrl })');
+    expect(hook).toContain('if (webUrl && !signatureUrl)');
   });
 });
 

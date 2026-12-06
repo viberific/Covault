@@ -8,7 +8,7 @@ toolchain has no vulnerabilities.
 This change adds no npm application dependencies and leaves the lockfile
 unchanged. The current main lockfile has six high-severity findings in the
 Tailwind 3 development-tool dependency chain. The separate Tailwind 4 upgrade
-in [PR 320](https://github.com/blofstedt/Covault/pull/320) addresses that chain.
+in [PR 320](https://github.com/viberific/Covault/pull/320) addresses that chain.
 This Android testing PR does not merge that upgrade.
 
 ## Android test libraries

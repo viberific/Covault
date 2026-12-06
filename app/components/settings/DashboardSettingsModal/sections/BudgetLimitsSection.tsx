@@ -9,6 +9,9 @@ import {
   isAllowedLimitChange,
   remainingToAllocate,
 } from '../../../../lib/budgets/budgetAllocation';
+import { parseManualAmount } from '../../../../lib/money/manualAmount';
+
+export const BUDGET_LIMIT_INPUT_ERROR = 'Enter a limit greater than zero, with up to two decimal places.';
 
 interface BudgetLimitsSectionProps {
   budgets: BudgetCategory[];
@@ -26,7 +29,7 @@ const BudgetLimitsSection: React.FC<BudgetLimitsSectionProps> = ({
   monthlyIncome,
 }) => {
   const [editingBudgets, setEditingBudgets] = useState<Record<string, string>>({});
-  const [overAllocatedMessage, setOverAllocatedMessage] = useState<string | null>(null);
+  const [limitMessage, setLimitMessage] = useState<string | null>(null);
 
   // What is planned, and what is left — shown at all times rather than only
   // after a save has been refused. See app/lib/budgets/budgetAllocation.ts for why a save
@@ -36,42 +39,62 @@ const BudgetLimitsSection: React.FC<BudgetLimitsSectionProps> = ({
   const hasIncome = (monthlyIncome ?? 0) > 0;
 
   const handleInputChange = (budgetId: string, value: string) => {
-    setOverAllocatedMessage(null);
+    setLimitMessage(null);
     setEditingBudgets(prev => ({ ...prev, [budgetId]: value }));
   };
 
   const handleSave = (budget: BudgetCategory) => {
     const newValue = editingBudgets[budget.id];
-    if (newValue !== undefined && newValue !== '') {
-      const newLimit = parseFloat(newValue);
-      if (!isNaN(newLimit) && newLimit > 0) {
-        const nextTotal = allocationTotalWith(budgets, hiddenCategories, budget.id, newLimit);
-
-        // Only a change that pushes FURTHER past the income is refused. One
-        // that reduces an already-over total is the user digging themselves
-        // out, and refusing it left them with no way to.
-        if (!isAllowedLimitChange({ previousTotal: total, nextTotal, income: monthlyIncome ?? 0 })) {
-          setOverAllocatedMessage(
-            `That would plan ${formatCurrency(nextTotal)} against an income of ${formatCurrency(monthlyIncome ?? 0)}. Lower another category, or raise your monthly income.`
-          );
-          // Revert input to the previous value
-          setEditingBudgets(prev => {
-            const updated = { ...prev };
-            delete updated[budget.id];
-            return updated;
-          });
-          return;
-        }
-
-        setOverAllocatedMessage(null);
-        onSaveBudgetLimit(budget.id, newLimit);
-        // Clear the editing state for this budget
+    if (newValue === '') {
+      // Cleared and left: show the saved limit again rather than an empty box
+      // that looks like a limit of nothing.
+      setEditingBudgets(prev => {
+        const updated = { ...prev };
+        delete updated[budget.id];
+        return updated;
+      });
+      return;
+    }
+    if (newValue !== undefined) {
+      // Read like a manual-entry amount: the whole value or nothing. This used
+      // to drop an unreadable value in silence, leaving the box showing a
+      // number that had not been saved.
+      const newLimit = parseManualAmount(newValue.trim());
+      if (newLimit === null) {
+        setLimitMessage(BUDGET_LIMIT_INPUT_ERROR);
         setEditingBudgets(prev => {
           const updated = { ...prev };
           delete updated[budget.id];
           return updated;
         });
+        return;
       }
+      const nextTotal = allocationTotalWith(budgets, hiddenCategories, budget.id, newLimit);
+
+      // Only a change that pushes FURTHER past the income is refused. One
+      // that reduces an already-over total is the user digging themselves
+      // out, and refusing it left them with no way to.
+      if (!isAllowedLimitChange({ previousTotal: total, nextTotal, income: monthlyIncome ?? 0 })) {
+        setLimitMessage(
+          `That would plan ${formatCurrency(nextTotal)} against an income of ${formatCurrency(monthlyIncome ?? 0)}. Lower another category, or raise your monthly income.`
+        );
+        // Revert input to the previous value
+        setEditingBudgets(prev => {
+          const updated = { ...prev };
+          delete updated[budget.id];
+          return updated;
+        });
+        return;
+      }
+
+      setLimitMessage(null);
+      onSaveBudgetLimit(budget.id, newLimit);
+      // Clear the editing state for this budget
+      setEditingBudgets(prev => {
+        const updated = { ...prev };
+        delete updated[budget.id];
+        return updated;
+      });
     }
   };
 
@@ -105,10 +128,10 @@ const BudgetLimitsSection: React.FC<BudgetLimitsSectionProps> = ({
         </div>
       )}
 
-      {overAllocatedMessage && (
-        <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/40 rounded-xl">
+      {limitMessage && (
+        <div role="alert" className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/40 rounded-xl">
           <p className="text-xs font-bold text-red-600 dark:text-red-400 leading-relaxed">
-            {overAllocatedMessage}
+            {limitMessage}
           </p>
         </div>
       )}

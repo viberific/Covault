@@ -91,7 +91,12 @@ jobs:
         run: |
           rm -rf android
           npx cap add android
-          npx cap sync android
+          # NODE_ENV=production turns off remote WebView debugging in the APK
+          # people install (capacitor.config.ts). Without it, anyone holding an
+          # unlocked phone with a cable could inspect the app and read the
+          # signed-in session. Only this command reads that config; Vite's own
+          # NODE_ENV does not reach it.
+          NODE_ENV=production npx cap sync android
 
       # Gradle, and everything Gradle downloads, kept between runs.
       #
@@ -150,6 +155,10 @@ jobs:
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
           else
             echo "Using the committed debug signing key."
+            # Visible on every run's summary until the secret exists. The
+            # committed key is public, so an APK or web bundle signed with it
+            # proves nothing about who made it.
+            echo "::warning title=Public signing key::Releases are signed with the key committed to this public repository. Anyone can sign an update phones will accept. Set the ANDROID_DEBUG_KEYSTORE_BASE64 secret (docs/ANDROID_SIGNING.md)."
             cp native/android/covault-debug.keystore "$KEYSTORE"
           fi
           echo "KEYSTORE_PATH=$KEYSTORE" >> $GITHUB_ENV
@@ -164,6 +173,15 @@ jobs:
                       storePassword "android"
                       keyAlias "androiddebugkey"
                       keyPassword "android"
+                  }
+              }
+              // This APK is what every phone installs. A debuggable app lets
+              // anyone with USB access read its private storage without root,
+              // so it is switched off here. The emulator checks build their
+              // own separate test app and are unaffected.
+              buildTypes {
+                  debug {
+                      debuggable false
                   }
               }
           }
@@ -223,6 +241,34 @@ jobs:
           echo "WEB_BUNDLE=${WEB_BUNDLE}" >> $GITHUB_ENV
           ls -lh "${WEB_BUNDLE}"
 
+      # A phone unpacks a web bundle only if this signature verifies against
+      # the certificate its installed APK was signed with
+      # (CovaultUpdaterPlugin.isSignedByThisApp). Signing with the APK's own
+      # key means there is no second key to keep in step, and the bundle is
+      # exactly as trustworthy as the APK. Verified here too, so a signature
+      # the phone would refuse fails the build instead of every update.
+      - name: Sign the web bundle with the app signing key
+        run: |
+          WORK="$RUNNER_TEMP/bundle-signing"
+          mkdir -p "$WORK"
+          keytool -importkeystore -noprompt \
+            -srckeystore "$KEYSTORE_PATH" -srcstorepass android \
+            -srcalias androiddebugkey -srckeypass android \
+            -destkeystore "$WORK/key.p12" -deststoretype PKCS12 \
+            -deststorepass android -destkeypass android > /dev/null
+          openssl pkcs12 -in "$WORK/key.p12" -passin pass:android \
+            -nocerts -nodes -out "$WORK/key.pem" 2> /dev/null
+          keytool -exportcert -rfc -keystore "$KEYSTORE_PATH" \
+            -alias androiddebugkey -storepass android > "$WORK/cert.pem"
+          openssl x509 -in "$WORK/cert.pem" -pubkey -noout > "$WORK/pub.pem"
+
+          openssl dgst -sha256 -sign "$WORK/key.pem" -out "$WORK/bundle.sig" "$WEB_BUNDLE"
+          openssl dgst -sha256 -verify "$WORK/pub.pem" \
+            -signature "$WORK/bundle.sig" "$WEB_BUNDLE"
+          base64 -w0 "$WORK/bundle.sig" > "${WEB_BUNDLE}.sig"
+          rm -rf "$WORK"
+          echo "WEB_BUNDLE_SIG=${WEB_BUNDLE}.sig" >> $GITHUB_ENV
+
       # Prove the pinned key was actually used, rather than assuming it.
       #
       # This exists because the previous approach failed silently and shipped
@@ -277,6 +323,7 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/Covault-*.apk
             ${{ env.WEB_BUNDLE }}
+            ${{ env.WEB_BUNDLE_SIG }}
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
@@ -308,8 +355,9 @@ jobs:
         run: |
           APK="$(find release-assets -type f -name 'Covault-*.apk' -print -quit)"
           WEB_BUNDLE="$(find release-assets -type f -name 'covault-web-*.zip' -print -quit)"
-          if [ -z "$APK" ] || [ -z "$WEB_BUNDLE" ]; then
-            echo "The validated APK and web bundle were not both found."
+          WEB_BUNDLE_SIG="${WEB_BUNDLE}.sig"
+          if [ -z "$APK" ] || [ -z "$WEB_BUNDLE" ] || [ ! -f "$WEB_BUNDLE_SIG" ]; then
+            echo "The validated APK, web bundle and its signature were not all found."
             exit 1
           fi
 
@@ -321,9 +369,9 @@ jobs:
           # exist. Replacing the asset is the right answer there; failing the
           # build over it is not.
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" "$WEB_BUNDLE" --clobber
+            gh release upload "$TAG" "$APK" "$WEB_BUNDLE" "$WEB_BUNDLE_SIG" --clobber
           else
-            gh release create "$TAG" "$APK" "$WEB_BUNDLE" \
+            gh release create "$TAG" "$APK" "$WEB_BUNDLE" "$WEB_BUNDLE_SIG" \
               --title "Covault 1.0.${{ github.run_number }}" \
               --notes "$NOTES" \
               --latest
