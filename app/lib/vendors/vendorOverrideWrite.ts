@@ -57,6 +57,19 @@ function announceVendorOverrideWritten(): void {
   }
 }
 
+/**
+ * The fallback lookup by display name, as a PostgREST filter.
+ *
+ * Case-insensitive where that is safe. In an `ilike` filter `*`, `%` and `_`
+ * are wildcards, and bank names carry them all the time ("SQ *BLOOM CAFE"),
+ * so a name containing one would have matched — and rewritten — every rule
+ * fitting the pattern. Those names are matched exactly instead.
+ */
+export function properNameFilter(name: string): string {
+  const hasWildcard = /[*%_\\]/.test(name);
+  return `${hasWildcard ? 'eq' : 'ilike'}.${encodeURIComponent(name)}`;
+}
+
 export interface PersistVendorOverrideParams {
   userId: string;
   /** Display name saved on the override. */
@@ -65,7 +78,7 @@ export interface PersistVendorOverrideParams {
   matchKey: string;
   /** Budgets enum name stored in `category_id`. */
   categoryName: string;
-  /** Name to match with `proper_name=ilike` when the match_key PATCH misses. */
+  /** Name to match by display name when the match_key PATCH fails. See properNameFilter. */
   ilikeFallbackName: string;
 }
 
@@ -138,7 +151,7 @@ export async function persistVendorOverride({
   }
   if (!patchRes || !patchRes.ok) {
     patchRes = await restFetch(
-      `/overrides?user_id=eq.${userId}&proper_name=ilike.${encodeURIComponent(ilikeFallbackName)}`,
+      `/overrides?user_id=eq.${userId}&proper_name=${properNameFilter(ilikeFallbackName)}`,
       patchInit,
     );
   }

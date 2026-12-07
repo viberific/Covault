@@ -29,7 +29,9 @@ import { toVendorKey } from '../../../../../lib/capture/deviceTransactionParser'
 import { countBackfillMatches, applyVendorBackfill } from '../../../../../lib/vendors/vendorBackfill';
 import { classifyMatch, type VendorMatchResult } from '../../../useVendorMatcher';
 import Portal from '../../../../common/Portal';
-import { hapticSuccess, hapticTap, hapticWarn } from '../../../../../lib/native/haptics';
+import { hapticTap, hapticWarn } from '../../../../../lib/native/haptics';
+import { getBudgetColor } from '../../../../../lib/budgets/budgetColors';
+import { quickFileChoices } from '../../../quickFileChoices';
 
 // Hoisted for the same reason TransactionItem hoists its formatters:
 // `toLocaleDateString` builds a fresh Intl.DateTimeFormat on every call, and
@@ -152,7 +154,9 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
           log.warn('[AIEnteredRow] file action failed:', err);
         }
         if (filed) {
-          hapticSuccess();
+          // No second haptic here: the tap above already acknowledged it, and
+          // Android plays the "success" pattern as a double buzz, which read
+          // as three buzzes for one Accept.
           onFiled?.(tx.id);
         } else {
           setFiling(false);
@@ -339,6 +343,15 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
   // classifyMatch; it just isn't shown, because nobody triages differently at
   // 80% than at 65%. The word "Guessed" carries the whole actionable meaning.
   const renderMatchBadge = () => {
+    // A shop filed two ways has no single answer to tick. The buttons below
+    // carry both; the badge says why there are two.
+    if (quickChoices.length > 0) {
+      return (
+        <span className="whitespace-nowrap text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-2 py-0.5 rounded-full">
+          Filed two ways
+        </span>
+      );
+    }
     // A rule somebody else wrote — the partner in this vault, or the pool.
     // Deliberately NOT emerald: emerald is the app's word for "you decided
     // this", and a suggestion the user has never agreed to has not earned it.
@@ -385,6 +398,16 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
 
   const canAccept = matchKind !== 'unmatched' && !!budgetName;
 
+  // A shop filed two ways offers both answers on the row itself, so the pick
+  // is one tap. See ../../../quickFileChoices.ts for why it files without
+  // rewriting the shop's rules.
+  const quickChoices = useMemo(
+    () => (onChangeCategory
+      ? quickFileChoices({ rules: existingRules, budgets, hiddenCategories, currentBudgetId: tx.budget_id })
+      : []),
+    [onChangeCategory, existingRules, budgets, hiddenCategories, tx.budget_id],
+  );
+
   const openPicker = useCallback(() => {
     setShowCategoryPicker(true);
   }, []);
@@ -430,7 +453,29 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
   // align to the card's edge instead of hanging off the vendor name.
   const renderMatchActions = () => (
     <div className="flex items-center gap-2 mt-3">
-      {canAccept ? (
+      {quickChoices.length > 0 ? (
+        <div role="group" aria-label={`File ${tx.vendor} under`} className="flex-1 min-w-0 flex gap-2">
+          {quickChoices.map((budget) => {
+            const color = getBudgetColor(budget.name);
+            return (
+              <button
+                key={budget.id}
+                type="button"
+                onClick={() => fileWith(() => onChangeCategory?.(tx, budget.id))}
+                aria-label={`File as ${budget.name}`}
+                className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 min-h-[44px] px-2 text-[13px] font-bold tracking-tight rounded-2xl border text-slate-700 dark:text-slate-100 shadow-sm active:scale-[0.98] transition-all"
+                style={{ backgroundColor: `${color}26`, borderColor: `${color}66` }}
+              >
+                {/* On a narrow phone the word matters more than the icon. */}
+                <span className="w-4 h-4 shrink-0 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 max-[380px]:hidden" style={{ color }} aria-hidden="true">
+                  {getBudgetIcon(budget.name)}
+                </span>
+                <span className="truncate">{budget.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : canAccept ? (
         <button
           type="button"
           onClick={() => fileWith(() => onAccept?.(tx))}

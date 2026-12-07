@@ -429,3 +429,44 @@ describe('assignCaptureCategory', () => {
     expect(result.categoryName).toBeNull();
   });
 });
+
+describe('a new branch of a merchant whose rules agree', () => {
+  const rules: VendorRuleRow[] = [
+    { category_id: 'Groceries', proper_name: 'Real Canadian Superstore', match_key: 'realcanadiansuperstore', match_type: 'exact' },
+    { category_id: 'Groceries', proper_name: 'Real Canadian Superstore', match_key: 'realcdnsuperstore', match_type: 'exact' },
+  ];
+  const shawnessy = makeInput({
+    vendor: 'Real Canadian Superstore Shawnessy',
+    parsed: { vendorKey: 'realcanadiansuperstoreshawnessy', vendorDisplay: 'Real Canadian Superstore Shawnessy' },
+  });
+
+  it('is filed under the merchant with a score that lets it auto-file', async () => {
+    const result = await assignCaptureCategory(shawnessy, makeDependencies({
+      vendorRules: Promise.resolve({ data: rules }),
+    }));
+    expect(result).toMatchObject({
+      categoryId: 'budget:groceries',
+      categoryName: 'Groceries',
+      displayVendor: 'Real Canadian Superstore',
+      overrideMatchConfidence: 0.9,
+    });
+  });
+
+  it('beats a partner rule, because the household’s own answer comes first', async () => {
+    const result = await assignCaptureCategory(shawnessy, makeDependencies({
+      vendorRules: Promise.resolve({ data: rules }),
+      fetchPartnerRules: async () => [
+        { category_id: 'Leisure', proper_name: 'Real Canadian Superstore Shawnessy', match_key: 'realcanadiansuperstoreshawnessy', match_type: 'exact' },
+      ],
+    }));
+    expect(result.categoryName).toBe('Groceries');
+  });
+
+  it('is not filed on the strength of a single branch', async () => {
+    const result = await assignCaptureCategory(shawnessy, makeDependencies({
+      vendorRules: Promise.resolve({ data: [rules[0]] }),
+    }));
+    expect(result.overrideMatchConfidence).toBe(0);
+  });
+});
+

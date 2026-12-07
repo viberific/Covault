@@ -1,6 +1,12 @@
 import React, { useState, useRef } from 'react';
 import { restFetch } from '../../../../lib/api/apiHelpers';
 import { parseImportedAmount } from '../../../../lib/money/importedAmount';
+import {
+  parseImportDate,
+  resolveDateOrder,
+  withoutExistingRows,
+  type ImportComparable,
+} from '../../../../lib/transactions/csvImport';
 import type { BudgetCategory } from '../../../../types';
 import SettingsCard from '../../../common/SettingsCard';
 import SectionHeader from '../../../common/SectionHeader';
@@ -107,6 +113,17 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
 
       const errors: string[] = [];
 
+      // Every date in the file is read the same way, decided from the file as
+      // a whole. See resolveDateOrder.
+      const dateOrder = resolveDateOrder(
+        lines.slice(1).map((line) => parseCSVLine(line)[dateIdx] ?? ''),
+      );
+      if ('error' in dateOrder) {
+        setStatus('error');
+        setMessage(dateOrder.error);
+        return;
+      }
+
       for (let i = 1; i < lines.length; i++) {
         const cols = parseCSVLine(lines[i]);
         if (cols.length < 5) {
@@ -120,20 +137,10 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
         const rawCategory = cols[categoryIdx];
         const rawRecurrence = cols[recurrenceIdx];
 
-        // Parse date — accept YYYY-MM-DD or locale date strings
-        let isoDate: string;
-        if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-          isoDate = rawDate; // Already correct format, no timezone shift
-        } else {
-          const parsedDate = new Date(rawDate);
-          if (isNaN(parsedDate.getTime())) {
-            errors.push(`Row ${i + 1}: invalid date "${rawDate}".`);
-            continue;
-          }
-          const y = parsedDate.getFullYear();
-          const m = String(parsedDate.getMonth() + 1).padStart(2, '0');
-          const d = String(parsedDate.getDate()).padStart(2, '0');
-          isoDate = `${y}-${m}-${d}`;
+        const isoDate = parseImportDate(rawDate, dateOrder.order);
+        if (!isoDate) {
+          errors.push(`Row ${i + 1}: invalid date "${rawDate}".`);
+          continue;
         }
 
         // Parse amount
@@ -183,33 +190,60 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
         return;
       }
 
+      // What the account already holds over the file's dates, so a second
+      // import of the same file — or a retry after one that stopped half way
+      // — adds only what is missing. If this read fails nothing is imported:
+      // importing blind is exactly how the duplicates used to happen.
+      const dates = rows.map((row) => row.date).sort();
+      const existingRes = await restFetch(
+        `/transactions?select=date,vendor,amount&user_id=eq.${userId}` +
+          `&date=gte.${dates[0]}&date=lte.${dates[dates.length - 1]}`,
+      );
+      if (!existingRes.ok) {
+        setStatus('error');
+        setMessage('Couldn’t check which of these are already in Covault, so nothing was imported. Try again.');
+        return;
+      }
+      const existing = (await existingRes.json()) as ImportComparable[];
+      const newRows = withoutExistingRows(rows, Array.isArray(existing) ? existing : []);
+      const alreadyThere = rows.length - newRows.length;
+
+      const skippedText = [
+        alreadyThere > 0 ? `${alreadyThere} already in Covault` : '',
+        errors.length > 0 ? `${errors.length} row${errors.length > 1 ? 's' : ''} couldn’t be read` : '',
+      ].filter(Boolean).join(', ');
+
       // Insert in batches of 100
       let insertedCount = 0;
-      for (let i = 0; i < rows.length; i += 100) {
-        const batch = rows.slice(i, i + 100);
+      for (let i = 0; i < newRows.length; i += 100) {
+        const batch = newRows.slice(i, i + 100);
         const res = await restFetch(`/transactions`, {
           method: 'POST',
           body: JSON.stringify(batch),
         });
         if (!res.ok) {
-          const body = await res.text();
+          // Earlier batches are saved. Say how many, show them, and point at
+          // the retry that is now safe.
           setStatus('error');
-          setMessage(`Database error at row ${i + 1}: ${body.slice(0, 120)}`);
+          setMessage(
+            `Imported ${insertedCount} of ${newRows.length}. The rest weren’t saved. ` +
+              'Importing the same file again adds only the missing ones.',
+          );
+          if (insertedCount > 0) onImportComplete();
           return;
         }
         insertedCount += batch.length;
       }
 
-      const warnText = errors.length > 0
-        ? ` (${errors.length} row${errors.length > 1 ? 's' : ''} skipped)`
-        : '';
-
       setStatus('success');
-      setMessage(`Imported ${insertedCount} transaction${insertedCount !== 1 ? 's' : ''}${warnText}.`);
-      onImportComplete();
+      setMessage(
+        `Imported ${insertedCount} transaction${insertedCount !== 1 ? 's' : ''}` +
+          (skippedText ? ` (${skippedText})` : '') + '.',
+      );
+      if (insertedCount > 0) onImportComplete();
     } catch {
       setStatus('error');
-      setMessage('Failed to read file.');
+      setMessage('Couldn’t finish the import. Check your connection, then import the same file again — anything already saved is skipped.');
     } finally {
       setImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';

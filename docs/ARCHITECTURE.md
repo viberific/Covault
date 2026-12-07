@@ -212,9 +212,10 @@ per-user display preference and each side owns its own row for it.
 - **`notification_rules.pattern_type`** allows only `exact`/`contains` — narrower
   than `overrides.match_type`, which also allows `prefix`.
 - **Dead functions (checked 2026-10-03):** `get_my_partner_id` is gone.
-  `generate_transaction_hash`, `match_vendor` and `update_updated_at_column`
-  are still on live, unused by the app and open to signed-out callers. None of
-  them is SECURITY DEFINER. See the loose ends in `docs/DATABASE_SETUP.md`.
+  `generate_transaction_hash` and `update_updated_at_column` are still on
+  live, unused by the app and open to signed-out callers; `match_vendor` is
+  dropped by `2026_12_release_previous_partner.sql`. None of them is SECURITY
+  DEFINER. See the loose ends in `docs/DATABASE_SETUP.md`.
 
 ### Tools
 

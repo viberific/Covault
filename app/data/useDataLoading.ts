@@ -1,5 +1,6 @@
 // app/data/useDataLoading.ts
 import { log } from '../lib/observability/log';
+import { fetchWithTimeout } from '../lib/api/fetchWithTimeout';
 import { useCallback, useRef, useState } from 'react';
 import { SYSTEM_CATEGORIES, isOptInCategory } from '../constants';
 import { sortBudgets } from '../lib/budgets/budgetOrder';
@@ -151,7 +152,7 @@ export const useDataLoading = ({
         }));
 
         (headers as any)['Prefer'] = 'return=representation,resolution=ignore-duplicates';
-        let res = await fetch(`${REST_BASE}/budgets?on_conflict=user_uuid,budget`, {
+        let res = await fetchWithTimeout(`${REST_BASE}/budgets?on_conflict=user_uuid,budget`, {
           method: 'POST',
           headers,
           body: JSON.stringify(newRows),
@@ -165,7 +166,7 @@ export const useDataLoading = ({
             limit_amount: sc.totalLimit,
             visible: seedVisible(sc.name),
           }));
-          res = await fetch(`${REST_BASE}/budgets?on_conflict=user_id,category`, {
+          res = await fetchWithTimeout(`${REST_BASE}/budgets?on_conflict=user_id,category`, {
             method: 'POST',
             headers,
             body: JSON.stringify(altRows),
@@ -219,7 +220,7 @@ export const useDataLoading = ({
       try {
         const headers = await getAuthHeaders();
         if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
-        let res = await fetch(
+        let res = await fetchWithTimeout(
           `${REST_BASE}/budgets?select=*&user_uuid=eq.${userId}`,
           { headers },
         );
@@ -241,7 +242,7 @@ export const useDataLoading = ({
           log.warn('[loadUserBudgets] 401 — retrying once with a fresh token');
           clearCachedAccessToken();
           if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
-          res = await fetch(
+          res = await fetchWithTimeout(
             `${REST_BASE}/budgets?select=*&user_uuid=eq.${userId}`,
             { headers: await getAuthHeaders() },
           );
@@ -256,7 +257,7 @@ export const useDataLoading = ({
         // guaranteed 400, turning one recoverable failure into a certain one.
         if (!res.ok && looksLikeWrongColumn(res.status)) {
           if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
-          res = await fetch(
+          res = await fetchWithTimeout(
             `${REST_BASE}/budgets?select=*&user_id=eq.${userId}`,
             { headers },
           );
@@ -288,12 +289,12 @@ export const useDataLoading = ({
         // If we just seeded new budgets, re-fetch to get their IDs
         let finalRows = rows;
         if (SYSTEM_CATEGORIES.some(sc => !existingCategories.has(sc.name))) {
-          let refetchRes = await fetch(
+          let refetchRes = await fetchWithTimeout(
             `${REST_BASE}/budgets?select=*&user_uuid=eq.${userId}`,
             { headers },
           );
           if (!refetchRes.ok) {
-            refetchRes = await fetch(
+            refetchRes = await fetchWithTimeout(
               `${REST_BASE}/budgets?select=*&user_id=eq.${userId}`,
               { headers },
             );

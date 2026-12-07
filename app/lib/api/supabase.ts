@@ -1,6 +1,7 @@
 // app/lib/api/supabase.ts
 import { log } from '../observability/log';
 import { createClient } from '@supabase/supabase-js';
+import { fetchWithTimeout } from './fetchWithTimeout';
 import { Capacitor } from '@capacitor/core';
 import { captureOAuthCallback, callbackRecoveryMessage, clearOAuthCallbackParameters, OAUTH_CALLBACK_FAILURE } from '../auth/oauthCallback';
 
@@ -113,6 +114,9 @@ const createStubClient = () => {
 // ✅ Create and export the real Supabase client (or stub if misconfigured)
 export const supabase = supabaseUrl && supabaseAnonKey
   ? createClient(supabaseUrl, supabaseAnonKey, {
+      // The same time limit as the app's own requests. Captures are saved
+      // through this client, and a save that never answers holds the queue.
+      global: { fetch: (input, init) => fetchWithTimeout(input, init) },
       auth: {
         // Keep the user logged in across page reloads
         persistSession: true,

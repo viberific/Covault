@@ -13,7 +13,7 @@
  *     rule instead of silently overwriting the first.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { persistVendorOverride } from '../vendorOverrideWrite';
+import { persistVendorOverride, properNameFilter } from '../vendorOverrideWrite';
 
 const restFetchMock = vi.fn();
 vi.mock('../../api/apiHelpers', () => ({
@@ -175,5 +175,19 @@ describe('persistVendorOverride — an ordinary vendor is untouched', () => {
     const body = JSON.parse((init as RequestInit).body as string);
     expect(body.match_type).toBe('exact');
     expect(body.match_key).toBe('rossocoffeeroasters');
+  });
+});
+
+describe('the fallback lookup by display name', () => {
+  it('stays case-insensitive for an ordinary name', () => {
+    expect(properNameFilter('Blue Door Cafe')).toBe('ilike.Blue%20Door%20Cafe');
+  });
+
+  it('matches a name carrying a wildcard character exactly, so it cannot rewrite other rules', () => {
+    // In ilike, * % and _ match anything: "SQ *BLOOM" would have reached every
+    // rule starting "SQ " and ending "BLOOM".
+    expect(properNameFilter('SQ *BLOOM')).toBe('eq.SQ%20*BLOOM');
+    expect(properNameFilter('100% Juice')).toBe('eq.100%25%20Juice');
+    expect(properNameFilter('BEST_BUY')).toBe('eq.BEST_BUY');
   });
 });

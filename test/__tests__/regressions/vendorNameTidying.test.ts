@@ -49,6 +49,40 @@ describe('the full stop that ends the bank sentence is not part of the name', ()
   });
 });
 
+describe('a store number is removed without cutting into the name', () => {
+  // "store 1580" used to be found inside "SUPERSTORE 1580", leaving a merchant
+  // called "Real Cdn Super" that no rule for Superstore could recognise.
+  it('reads WALMART STORE 3151 as Walmart', () => {
+    expect(nameFor('WALMART STORE 3151.')).toBe('Walmart');
+  });
+});
+
+describe('Real Canadian Superstore is called by its name, however the bank spells it', () => {
+  it.each([
+    'REAL CDN SUPERSTORE 1580.',
+    'REAL CANADIAN SUPERSTORE #1580.',
+    'REAL CANADIAN SUPERSTORE SHAWNESSY.',
+    'RCSS #1580 CALGARY AB.',
+    'REAL CDN SUPER STORE 1580.',
+  ])('%s', (merchant) => {
+    expect(nameFor(merchant)).toBe('Real Canadian Superstore');
+  });
+
+  it('keeps the gas bar separate, because it is different spending', () => {
+    expect(nameFor('REAL CDN SUPERSTORE GAS BAR 1580.')).toBe('Real Canadian Superstore Gas Bar');
+  });
+
+  it('leaves other shops with a similar name alone', () => {
+    expect(nameFor('ATLANTIC SUPERSTORE 345.')).toBe('Atlantic Superstore');
+    expect(nameFor('REAL FRUIT BUBBLE TEA.')).toBe('Real Fruit Bubble Tea');
+  });
+
+  it('keeps the bank’s spelling as an alias, so rules taught on it still match', () => {
+    const parsed: any = parseNotificationText(rbc('REAL CDN SUPERSTORE 1580.'));
+    expect(parsed.vendorAliases).toContain('Real Cdn Superstore');
+  });
+});
+
 describe('the locale suffix banks append is not part of the name', () => {
   it.each([
     ['Audible CA.', 'Audible'],

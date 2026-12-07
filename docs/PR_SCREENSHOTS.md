@@ -13,7 +13,7 @@ affect the app's appearance even if it adds no screen.
 ## What the automatic capture covers
 
 The [capture workflow](../.github/workflows/pr-screenshots.yml) renders the PR's exact base and head commits with the
-same artificial data. It takes ten screenshots per revision in a Chromium
+same artificial data. It takes eleven screenshots per revision in a Chromium
 mobile viewport of 393 × 852:
 
 | State | Theme |
@@ -23,7 +23,13 @@ mobile viewport of 393 × 852:
 | Manual entry, invalid amount | Dark and light |
 | Review | Dark |
 | Review filing, pending and rejected | Dark |
+| Review, a shop filed under two categories | Dark |
 | Settings | Light |
+
+The publisher accepts exactly these files, listed in
+`scripts/publish-pr-screenshots.py`. A new state needs an entry there too, and
+because the publisher runs from `main`, the PR that adds the state cannot
+publish its evidence until it merges: use that run's capture artifact.
 
 These states show a repeatable sample of the app. They do not cover every
 control, screen or feature. If a PR changes UI outside this list, add the

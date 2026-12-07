@@ -101,7 +101,7 @@ class EvidenceTests(unittest.TestCase):
                     target.writestr(entry.filename, source.read(entry.filename))
         with self.assertRaisesRegex(ValueError, "Unsafe artifact"):
             publisher.read_artifact(output.getvalue())
-        self.assertEqual(len(publisher.read_artifact(artifact())[1]), 20)
+        self.assertEqual(len(publisher.read_artifact(artifact())[1]), 22)
 
     def test_rejects_wrong_dimensions_trailing_bytes_and_corrupt_chunks(self):
         for image in (png(width=394), png() + b"script", png()[:-1] + b"X"):
@@ -113,12 +113,12 @@ class EvidenceTests(unittest.TestCase):
         api = FakeGitHub()
         publisher.publish(api, 99)
         trees = [data for path, data, _ in api.writes if path == "git/trees"]
-        self.assertEqual(len(trees[0]["tree"]), 30)
+        self.assertEqual(len(trees[0]["tree"]), 33)
         self.assertEqual({entry["mode"] for entry in trees[0]["tree"]}, {"100644"})
         self.assertEqual([path for path, _, _ in api.writes if path.startswith("git/refs")], ["git/refs/heads/pr-screenshots"])
         self.assertEqual(next(data for path, data, _ in api.writes if path == "git/refs/heads/pr-screenshots"), {"sha": "c" * 40, "force": False})
         body = next(data["body"] for path, data, _ in api.writes if path == "issues/7/comments")
-        self.assertEqual(body.count("<img src="), 30)
+        self.assertEqual(body.count("<img src="), 33)
         self.assertIn(f"https://raw.githubusercontent.com/owner/Covault/{'c' * 40}/pr-7/{HEAD}/{BASE}/before/mobile-dashboard-dark.png", body)
         self.assertIn("artificial household data", body)
 
@@ -240,7 +240,7 @@ class EvidenceTests(unittest.TestCase):
         api.request = request
         publisher.publish(api, 99)
         self.assertEqual(api.writes[-1][0], "issues/comments/200")
-        self.assertEqual(api.writes[-1][1]["body"].count("<img src="), 30)
+        self.assertEqual(api.writes[-1][1]["body"].count("<img src="), 33)
 
     def test_invalid_artifact_reports_missing_current_evidence_without_image_writes(self):
         api = FakeGitHub()
@@ -251,7 +251,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn("could not be validated", api.writes[0][1]["body"])
         control = FakeGitHub()
         publisher.publish(control, 99)
-        self.assertEqual(control.writes[-1][1]["body"].count("<img src="), 30)
+        self.assertEqual(control.writes[-1][1]["body"].count("<img src="), 33)
 
     def test_other_workflow_cannot_publish(self):
         api = FakeGitHub()

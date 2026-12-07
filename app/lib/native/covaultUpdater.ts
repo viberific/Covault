@@ -85,7 +85,16 @@ export interface CovaultUpdaterPlugin {
    * Unpack a downloaded web bundle and serve it from the next launch onwards.
    * Nothing changes in the running app.
    */
-  stageWebBundle(options: { id: string; version: number }): Promise<void>;
+  stageWebBundle(options: {
+    id: string;
+    version: number;
+    /**
+     * Where the bundle's signature is published. The bundle is unpacked only
+     * if the signature verifies against the certificate this app was installed
+     * with.
+     */
+    signatureUrl: string;
+  }): Promise<void>;
   /**
    * Reload the running app onto the staged bundle immediately. The WebView is
    * replaced, so nothing after this call runs.

@@ -167,8 +167,11 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "the vials only show one line now" | `app/lib/budgets/vialDensity.ts` — past seven visible vials the collapsed row drops its "$288 left" line. Measured, not guessed. See Invariants |
 | "it keeps getting ONE merchant wrong" / "the picker offered me the same budget twice" | `app/lib/vendors/vendorRuleScope.ts` — a chain writes one rule per branch; this is what makes them read as one merchant. See Invariants |
 | "it filed as Other and now keeps filing as Other" | `app/lib/vendors/vendorOverrideWrite.ts` / `useVendorOverrides.ts` refuse to teach a rule for Other in the first place; `notificationProcessor.ts` step 5a-i-b ignores an existing Other rule when the rest of the merchant agrees on something real. See Invariants |
+| "a new location of a shop I always file the same way still goes to Review" | `app/lib/vendors/merchantBranchRule.ts`, applied at step 5a-i-c of `app/lib/capture/notificationCategoryAssignment.ts`. Needs two agreeing branches and refuses department words. See Invariants |
+| "the Review row shows two category buttons" / "picking one changed where that shop files" | `app/components/review/quickFileChoices.ts` → `handleChangeCaughtCategory` in `TransactionParsing.tsx`. A shop filed two ways offers both; a pick files that purchase only and never rewrites the shop's rules |
 | "it taught the same restaurant chain twice" / "I want one lesson to cover every branch" | `app/lib/vendors/chainVendorKeys.ts` — a short, hand-curated list of single-category chains get a `prefix` rule instead of a branch-specific `exact` one. See Invariants |
 | "the merchant name has a dot / a store number / a branch on it" | `stripVendorNoise` in `app/lib/capture/deviceTransactionParser.ts` — the display name IS the merchant's identity, so every stray spelling costs a rule. See Invariants |
+| "it should say Real Canadian Superstore" / "one chain shows up under several names" | `app/lib/vendors/chainNames.ts` — a short hand-kept list of chains renamed to their own name however the bank spells them; the branch is dropped unless it names a department (`departmentWords.ts`). The bank's spelling stays as an alias |
 | "it used a different shop's name / budget" / "a purchase went missing" | `fuzzyVendorMatch` in `app/lib/vendors/formatVendorName.ts` — the one "are these the same merchant?" answer, asked by the duplicate skip, the soft-dup warning, the local vendor memory and the recurring lookup. See Invariants |
 | "it filed a charge under a shop I've never bought from" | `stripProcessorPrefixes` in `app/lib/capture/deviceTransactionParser.ts` (what "GOOGLE *SERVICES" is left as) → step 5b of `app/lib/capture/notificationProcessor.ts` (which remembered merchant it then adopts). See Invariants |
 | "the ignored-alert rules on Review are stale / missing" | `app/lib/capture/queries/notificationRules.ts` (cached, prefetched query) → `app/components/review/useNotificationRules.ts`. The cache itself is `app/lib/cache/queryClient.ts` |
@@ -807,6 +810,17 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   this way, because correcting your own past categorisation of the same
   vendor is supposed to update in place. `chainVendorKeys.test.ts` and
   `vendorOverrideWrite.test.ts` pin both halves.
+
+- **A new location auto-files only on the household's own agreeing answers.**
+  `findMerchantBranchRule` lets "Real Canadian Superstore Shawnessy" take the
+  category of "Real Canadian Superstore" when that merchant's rules name one
+  real category across at least TWO separately matched branches. One branch
+  is not evidence the merchant is filed one way everywhere. Extra words naming
+  a department ("Gas Bar", "Pharmacy") are refused, because that is different
+  spending under the same name, and only the longest known name may answer,
+  so "Costco" never speaks for a disagreeing "Costco Gas". Partner and
+  community rules never reach it. `merchantBranchRule.test.ts` and
+  `newBranchAutoFiles.test.ts` pin it.
 
 - **React Query caches screen-level reads only — never transactions, budgets
   or settings.** `app/lib/cache/queryClient.ts` holds reads a screen makes when it

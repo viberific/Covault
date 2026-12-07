@@ -93,7 +93,8 @@ line matches.
 | `2026_09_household_sharing.sql` | `household_sharing_modes`, `household_partner_reads` | applied 2026-09-13 |
 | `2026_09_security_review.sql` | four `security_review_*` entries | applied 2026-09-14 |
 | `2026_09_settings_insert_columns.sql` | — (run in the SQL editor) | applied 2026-10-03 |
-| `2026_11_partner_summary_skips_refunded.sql` | — (run in the SQL editor) | **not applied yet** — until it is, a partner's refunded purchase still counts in the total their partner's phone is given |
+| `2026_11_partner_summary_skips_refunded.sql` | `partner_summary_skips_refunded` | applied 2026-12-06 |
+| `2026_12_release_previous_partner.sql` | `release_previous_partner` | applied 2026-12-06 |
 
 Everything else in `supabase/migrations/` was run by hand in the SQL editor
 before the log existed, and live already reflects it. The four files marked
@@ -122,9 +123,10 @@ older versions. `2026_verify_rls.sql` is a check, not a change.
 
 None of these is urgent. Each would need its own migration.
 
-- **Three leftover functions nothing calls:** `generate_transaction_hash`,
-  `match_vendor` and `update_updated_at_column`. All three are open to
-  signed-out callers. None runs with elevated rights, so none can read past
+- **Leftover functions nothing calls:** `generate_transaction_hash` and
+  `update_updated_at_column` (`match_vendor` was dropped by
+  `2026_12_release_previous_partner.sql`). Both are open to
+  signed-out callers. Neither runs with elevated rights, so neither can read past
   the access rules, but they are surface for no benefit.
   `2026_cleanup_dead_rpcs.sql` meant to drop the first one and never did,
   because it named the arguments in a different order than the real function

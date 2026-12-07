@@ -106,10 +106,8 @@ describe('the post-insert duplicate check', () => {
   it('reads our own row back rather than excluding it', () => {
     // `.neq('id', transactionId)` on the race check is what made our own row
     // invisible, and with it any way to know whether we were first.
-    const raceCheck = source.slice(
-      source.indexOf('Step 6b: Post-insert race-recovery'),
-      source.indexOf('releasePurchase(purchaseKey);', source.indexOf('Step 6b')),
-    );
+    const start = source.indexOf('Step 6b: Post-insert race-recovery');
+    const raceCheck = source.slice(start, source.indexOf('releasePurchase(purchaseKey);', start));
     expect(raceCheck).not.toMatch(/\.neq\(/);
     expect(raceCheck).toMatch(/decideConcurrentCapture\(sameCharge, transactionId\)/);
   });

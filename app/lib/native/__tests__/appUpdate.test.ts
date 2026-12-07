@@ -6,8 +6,11 @@ import {
   parseRelease,
   parseReleaseTag,
   parseWebBundleName,
+  parseWebBundleSignatureName,
+  RELEASES_LATEST_URL,
   selectUpdate,
   selectWebBundle,
+  selectWebBundleSignature,
 } from '../appUpdate';
 
 /**
@@ -37,6 +40,10 @@ function release(over: Record<string, unknown> = {}): Record<string, unknown> {
         name: 'covault-web-a1b2c3d4e5f6.zip',
         browser_download_url: 'https://example.test/covault-web-a1b2c3d4e5f6.zip',
       },
+      {
+        name: 'covault-web-a1b2c3d4e5f6.zip.sig',
+        browser_download_url: 'https://example.test/covault-web-a1b2c3d4e5f6.zip.sig',
+      },
     ],
     ...over,
   };
@@ -65,6 +72,9 @@ describe('parseRelease', () => {
       notes: 'Show one month per vial',
       webBundles: {
         a1b2c3d4e5f6: 'https://example.test/covault-web-a1b2c3d4e5f6.zip',
+      },
+      webBundleSignatures: {
+        a1b2c3d4e5f6: 'https://example.test/covault-web-a1b2c3d4e5f6.zip.sig',
       },
     });
   });
@@ -166,6 +176,44 @@ describe('selectWebBundle', () => {
   });
 });
 
+describe('selectWebBundleSignature', () => {
+  it('finds the signature published beside this phone’s bundle', () => {
+    const latest = parseRelease(release())!;
+    expect(selectWebBundleSignature(latest, 'a1b2c3d4e5f6')).toBe(
+      'https://example.test/covault-web-a1b2c3d4e5f6.zip.sig',
+    );
+  });
+
+  it('finds nothing for a bundle published without one', () => {
+    // An unsigned bundle is what someone other than this project's build
+    // would publish, and the app does not apply it.
+    const unsigned = parseRelease(
+      release({
+        assets: [
+          { name: 'Covault.apk', browser_download_url: 'https://x.test/Covault.apk' },
+          { name: 'covault-web-a1b2c3d4e5f6.zip', browser_download_url: 'https://x.test/b.zip' },
+        ],
+      }),
+    );
+    expect(selectWebBundle(unsigned, 'a1b2c3d4e5f6')).toBe('https://x.test/b.zip');
+    expect(selectWebBundleSignature(unsigned, 'a1b2c3d4e5f6')).toBeNull();
+  });
+
+  it('reads only the exact signature file name', () => {
+    expect(parseWebBundleSignatureName('covault-web-a1b2c3d4e5f6.zip.sig')).toBe('a1b2c3d4e5f6');
+    expect(parseWebBundleSignatureName('covault-web-a1b2c3d4e5f6.sig')).toBeNull();
+    expect(parseWebBundleSignatureName('covault-web-a1b2c3d4e5f6.zip')).toBeNull();
+  });
+});
+
+describe('where the update check asks', () => {
+  it('is the repository CI publishes releases to', () => {
+    // The old account name only worked while GitHub redirected it, and whoever
+    // holds that name could have answered the check instead.
+    expect(RELEASES_LATEST_URL).toBe('https://api.github.com/repos/viberific/Covault/releases/latest');
+  });
+});
+
 describe('fetchLatestRelease', () => {
   it('returns the parsed release', async () => {
     const fetchImpl = vi.fn(async () => ({
@@ -240,6 +288,6 @@ describe('the workflow that feeds it', () => {
 
     expect(downloadedArtifact).toBe('covault-release-assets');
     expect(uploadedArtifacts).toContain(downloadedArtifact);
-    expect(publishJob).toContain('gh release upload "$TAG" "$APK" "$WEB_BUNDLE" --clobber');
+    expect(publishJob).toContain('gh release upload "$TAG" "$APK" "$WEB_BUNDLE" "$WEB_BUNDLE_SIG" --clobber');
   });
 });

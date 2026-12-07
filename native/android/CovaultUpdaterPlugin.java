@@ -22,11 +22,19 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.PublicKey;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -577,6 +585,18 @@ public class CovaultUpdaterPlugin extends Plugin {
             return;
         }
 
+        // Nothing is unpacked until the bundle is proven to come from whoever
+        // signed this installed app. Without this, anyone able to publish a
+        // release where the update check looks could replace the app's code
+        // on every phone, silently, with the app's own access to bank alerts
+        // and the signed-in account.
+        String signatureUrl = call.getString("signatureUrl");
+        if (!isSignedByThisApp(zip, signatureUrl)) {
+            zip.delete();
+            call.reject("The web bundle's signature does not match this app");
+            return;
+        }
+
         File target = new File(new File(getContext().getFilesDir(), WEB_DIR), String.valueOf(version));
         try {
             deleteTree(target);
@@ -726,6 +746,104 @@ public class CovaultUpdaterPlugin extends Plugin {
         if (children == null) return;
         for (File child : children) {
             if (!child.getName().equals(String.valueOf(keepVersion))) deleteTree(child);
+        }
+    }
+
+    /** The most a signature file may be. An RSA-4096 signature in base64 is under 1KB. */
+    private static final int MAX_SIGNATURE_BYTES = 8 * 1024;
+
+    /**
+     * Whether `zip` carries a valid signature from the certificate this app was
+     * installed with.
+     *
+     * CI signs each published bundle with the same key that signs the APK, so
+     * no second key exists to keep in step, and the check is exactly as strong
+     * as the APK's own signature. Any failure — no signature, an unreachable
+     * one, a malformed one, a key type this does not know — answers false.
+     */
+    private boolean isSignedByThisApp(File zip, String signatureUrl) {
+        if (signatureUrl == null || !signatureUrl.startsWith("https://")) {
+            Log.w(TAG, "Web bundle arrived without a signature");
+            return false;
+        }
+        try {
+            byte[] signature = android.util.Base64.decode(
+                fetchSmallText(signatureUrl).trim(), android.util.Base64.DEFAULT);
+            if (signature.length == 0) return false;
+
+            CertificateFactory factory = CertificateFactory.getInstance("X.509");
+            for (android.content.pm.Signature signer : installedSigners()) {
+                X509Certificate cert = (X509Certificate) factory.generateCertificate(
+                    new ByteArrayInputStream(signer.toByteArray()));
+                PublicKey key = cert.getPublicKey();
+                String algorithm = "RSA".equals(key.getAlgorithm()) ? "SHA256withRSA"
+                    : "EC".equals(key.getAlgorithm()) ? "SHA256withECDSA"
+                    : null;
+                if (algorithm == null) continue;
+
+                java.security.Signature verifier = java.security.Signature.getInstance(algorithm);
+                verifier.initVerify(key);
+                byte[] buffer = new byte[16 * 1024];
+                try (InputStream in = new FileInputStream(zip)) {
+                    int read;
+                    while ((read = in.read(buffer)) != -1) verifier.update(buffer, 0, read);
+                }
+                if (verifier.verify(signature)) return true;
+            }
+            Log.w(TAG, "Web bundle signature does not match this app's certificate");
+            return false;
+        } catch (Exception e) {
+            Log.w(TAG, "Could not verify the web bundle signature", e);
+            return false;
+        }
+    }
+
+    /** The certificates the installed APK's contents are signed with. */
+    @SuppressWarnings("deprecation")
+    private android.content.pm.Signature[] installedSigners() throws Exception {
+        android.content.pm.PackageManager pm = getContext().getPackageManager();
+        String pkg = getContext().getPackageName();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageInfo info = pm.getPackageInfo(
+                pkg, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            if (info.signingInfo == null) return new android.content.pm.Signature[0];
+            return info.signingInfo.getApkContentsSigners();
+        }
+        PackageInfo info = pm.getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNATURES);
+        return info.signatures == null ? new android.content.pm.Signature[0] : info.signatures;
+    }
+
+    /**
+     * A small text file over HTTPS. Plugin calls run off the main thread, so a
+     * blocking read is allowed here; the timeouts keep a dead connection from
+     * holding the staging call for ever.
+     */
+    private String fetchSmallText(String url) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(15000);
+        connection.setInstanceFollowRedirects(true);
+        try {
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) throw new IllegalStateException("HTTP " + status);
+            // A redirect may only ever land on HTTPS.
+            if (!"https".equals(connection.getURL().getProtocol())) {
+                throw new SecurityException("Signature was served over plain HTTP");
+            }
+            try (InputStream in = connection.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[1024];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                    if (out.size() > MAX_SIGNATURE_BYTES) {
+                        throw new IllegalStateException("Signature file is too large");
+                    }
+                }
+                return new String(out.toByteArray(), StandardCharsets.US_ASCII);
+            }
+        } finally {
+            connection.disconnect();
         }
     }
 

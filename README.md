@@ -32,7 +32,7 @@ works without React or Tailwind, including when the browser is too old to draw t
 ## Setup
 
 ```bash
-git clone https://github.com/blofstedt/Covault.git
+git clone https://github.com/viberific/Covault.git
 cd Covault
 npm ci --legacy-peer-deps        # install exactly what the lockfile records
 cp .env.example .env.development.local # then fill in the values below

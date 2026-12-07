@@ -154,6 +154,15 @@ export function settleHold(
   return best;
 }
 
+/** Forget every hold. Used when the account signs out of this phone. */
+export function forgetAllHolds(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Storage unavailable: there is nothing to forget.
+  }
+}
+
 /** Stop asking about one, whatever the answer was. */
 export function forgetHold(id: string): void {
   write(read().filter((held) => held.id !== id));
