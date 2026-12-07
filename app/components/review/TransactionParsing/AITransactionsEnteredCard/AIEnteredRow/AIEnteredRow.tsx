@@ -102,6 +102,13 @@ interface AIEnteredRowProps {
    * takes this amount and this row goes away.
    */
   onSettleFuelHold?: (placeholder: Transaction, charge: Transaction) => Promise<void> | void;
+  /**
+   * Non-zero when the Split… button on this purchase's capture notification
+   * was tapped: open the split sheet. A new value opens it again.
+   */
+  openSplitNonce?: number;
+  /** Told once the request has been acted on, so it is not acted on twice. */
+  onSplitRequestHandled?: () => void;
 }
 
 const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
@@ -125,6 +132,8 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
   onAmountCorrected,
   allTransactions,
   onSettleFuelHold,
+  openSplitNonce = 0,
+  onSplitRequestHandled,
 }) => {
   const budgetName = tx.budget_id ? budgets.find((b) => b.id === tx.budget_id)?.name || null : null;
 
@@ -428,6 +437,17 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
   // A fuel hold's figure is a placeholder, so it is not divided until the real
   // amount is in. See canSplitTransaction.
   const canSplit = !!onSplit && canSplitTransaction(tx, { isFuelHold: !!fuelHold });
+
+  // Split… on the capture notification. Handled either way, so a purchase
+  // that cannot be split (a refund, a fuel hold) does not keep the request
+  // alive; the row is in front of the person regardless.
+  const handledSplitNonce = useRef(0);
+  useEffect(() => {
+    if (openSplitNonce <= 0 || openSplitNonce === handledSplitNonce.current) return;
+    handledSplitNonce.current = openSplitNonce;
+    if (canSplit) setShowSplit(true);
+    onSplitRequestHandled?.();
+  }, [openSplitNonce, canSplit, onSplitRequestHandled]);
 
   // Everything except the primary action lives in the sheet, so each option gets
   // a full-width target and a label that says what it actually does.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSettledChoiceForMixedShop, quickFileChoices } from '../quickFileChoices';
+import { isSettledChoiceForMixedShop, quickFileChoices, quickFileChoicesByShop } from '../quickFileChoices';
 
 const budgets = [
   { id: 'g', name: 'Groceries', totalLimit: 500 },
@@ -34,5 +34,40 @@ describe('isSettledChoiceForMixedShop', () => {
     expect(isSettledChoiceForMixedShop(mixed, budgets, 'h')).toBe(true);
     expect(isSettledChoiceForMixedShop(mixed, budgets, 'l')).toBe(false);
     expect(isSettledChoiceForMixedShop([rule('g', 'Groceries')], budgets, 'g')).toBe(false);
+  });
+});
+
+describe('quickFileChoicesByShop, the buttons on a capture notification', () => {
+  const stored = (properName: string, category: string) => ({
+    proper_name: properName,
+    category_id: `budget:${category.toLowerCase()}`,
+    category_name: category,
+  });
+
+  it('offers a shop filed two ways its two categories, the usual one first', () => {
+    const rules = [
+      stored('Superstore', 'Household'),
+      stored('Superstore', 'Groceries'),
+      stored('SUPERSTORE', 'Groceries'),
+    ];
+
+    expect(quickFileChoicesByShop(rules, budgets)).toEqual(new Map([['superstore', ['Groceries', 'Household']]]));
+  });
+
+  it('offers nothing for a shop filed one way, or only one way besides Other', () => {
+    const rules = [
+      stored('Wendys', 'Leisure'),
+      stored('Wendys', 'Leisure'),
+      stored('Costco', 'Groceries'),
+      stored('Costco', 'Other'),
+    ];
+
+    expect(quickFileChoicesByShop(rules, budgets).size).toBe(0);
+  });
+
+  it('leaves out a category that is switched off', () => {
+    const rules = [stored('Superstore', 'Groceries'), stored('Superstore', 'Household')];
+
+    expect(quickFileChoicesByShop(rules, budgets, ['h']).size).toBe(0);
   });
 });

@@ -53,11 +53,16 @@ const rule = (id: string, category: string, name: string): VendorOverride => ({
   category_name: name,
 } as VendorOverride);
 
-function renderReview(rules: VendorOverride[], tx: Transaction = waiting) {
+function renderReview(
+  rules: VendorOverride[],
+  tx: Transaction = waiting,
+  extra: Partial<React.ComponentProps<typeof TransactionParsing>> = {},
+) {
   const onSetVendorCategory = vi.fn();
   const onToast = vi.fn();
   renderWithProviders(
     <TransactionParsing
+      {...extra}
       enabled
       onToggle={vi.fn()}
       onBack={vi.fn()}
@@ -169,5 +174,31 @@ describe('any other row', () => {
 
     expect(await screen.findByRole('button', { name: /Rename vendor/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Split between two categories/ })).toBeNull();
+  });
+});
+
+describe('the Split… button on a capture notification', () => {
+  const captured: Transaction = {
+    ...waiting,
+    raw_notification: 'Purchase at SUPERSTORE $84.20\n<!-- covault:notif-id -77 -->',
+  };
+
+  it('opens that purchase with its split sheet ready', async () => {
+    const onSplitRequestHandled = vi.fn();
+    renderReview([rule('r1', 'budget:groceries', 'Groceries'), rule('r2', 'budget:household', 'Household')], captured, {
+      splitRequest: { notificationId: -77, nonce: 1 },
+      onSplitRequestHandled,
+    });
+
+    expect(await screen.findByRole('slider', { name: 'Split between Groceries and Household' })).toBeInTheDocument();
+    expect(onSplitRequestHandled).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens nothing for a different purchase', () => {
+    renderReview([rule('r1', 'budget:groceries', 'Groceries')], captured, {
+      splitRequest: { notificationId: 5, nonce: 1 },
+    });
+
+    expect(screen.queryByRole('group', { name: 'Categories to split between' })).toBeNull();
   });
 });

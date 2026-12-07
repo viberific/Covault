@@ -10,7 +10,7 @@ import PageShell from '../common/PageShell';
 // d3 is only needed for the chart, so it loads as its own chunk rather than
 // as part of the entry bundle.
 const BudgetFlowChart = React.lazy(() => import('./BudgetFlowChart'));
-import TransactionParsing from '../review';
+import TransactionParsing, { quickFileChoicesByShop } from '../review';
 import TransactionActionModal from '../transactions/TransactionActionModal';
 import TransactionForm from '../transactions';
 import PremiumGate from '../subscription/PremiumGate';
@@ -194,9 +194,15 @@ const Dashboard: React.FC<Props> = ({
   // the counter stays raised for the rest of the session, and the next time
   // the user opens Review themselves the page would scroll and light up as
   // though a notification had sent them — an arrival they didn't make.
+  // The Split… button on a capture notification: which purchase (by the
+  // notification's id), and a nonce so a second tap on the same one reopens it.
+  const [splitRequest, setSplitRequest] = useState<{ notificationId: number; nonce: number } | null>(null);
+  const clearSplitRequest = useCallback(() => setSplitRequest(null), []);
+
   const closeParsing = useCallback(() => {
     setShowParsing(false);
     setReviewHighlightNonce(0);
+    setSplitRequest(null);
   }, []);
 
   // Single source of truth for "now": ticks over at local midnight and on
@@ -299,6 +305,16 @@ const Dashboard: React.FC<Props> = ({
         return match ? new Set([match.id]) : prev;
       });
     }, [closeParsing]),
+    // Split… on a capture notification: Review, with that purchase's split
+    // sheet open. The purchase may still be on its way from the capture
+    // queue; its row opens the sheet when it arrives.
+    useCallback((notificationId: number) => {
+      setShowSettings(false);
+      setSelectedTx(null);
+      setShowTransactionForm(false);
+      setShowParsing(true);
+      setSplitRequest((prev) => ({ notificationId, nonce: (prev?.nonce ?? 0) + 1 }));
+    }, []),
   );
 
   const normalizedTransactions = useNormalizedTransactions(state.transactions, state.budgets);
@@ -438,12 +454,19 @@ const Dashboard: React.FC<Props> = ({
     // would file money with nobody watching, which is the one thing the shared
     // layers refuse to do. Borrowed rules become the user's own by being
     // accepted once in Review, and they arrive here on that same load.
-    const rules: WidgetVendorRule[] = vendorOverrides.map((vo) => ({
-      matchKey: vo.match_key || vo.proper_name,
-      matchType: vo.match_type || 'exact',
-      // category_id holds the category *name* in this table (see SETUP.md).
-      category: vo.category_name || vo.category_id,
-    }));
+    // A shop filed two ways also carries the two categories its capture
+    // notification offers as buttons — the same pair its Review row offers.
+    const buttons = quickFileChoicesByShop(vendorOverrides, state.budgets, state.settings.hiddenCategories ?? []);
+    const rules: WidgetVendorRule[] = vendorOverrides.map((vo) => {
+      const quickFile = buttons.get((vo.proper_name || '').trim().toLowerCase());
+      return {
+        matchKey: vo.match_key || vo.proper_name,
+        matchType: vo.match_type || 'exact',
+        // category_id holds the category *name* in this table (see SETUP.md).
+        category: vo.category_name || vo.category_id,
+        ...(quickFile ? { quickFile } : {}),
+      };
+    });
     void pushWidgetSnapshot(snapshot, rules, state.settings.auto_accept_known_vendors === true);
   }, [
     state.budgets,
@@ -455,6 +478,7 @@ const Dashboard: React.FC<Props> = ({
     vendorOverrides,
     myTransactions,
     state.settings.auto_accept_known_vendors,
+    state.settings.hiddenCategories,
   ]);
 
   // ── The community pool: the two switches, mirrored where capture can see them ──
@@ -1047,6 +1071,8 @@ const Dashboard: React.FC<Props> = ({
         <TransactionParsing
           walkthrough={showTour}
           reviewHighlightNonce={reviewHighlightNonce}
+          splitRequest={splitRequest}
+          onSplitRequestHandled={clearSplitRequest}
           enabled={state.settings.notificationsEnabled}
           onToggle={(enabled) =>
             setState(prev => ({

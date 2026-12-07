@@ -68,6 +68,13 @@ interface TransactionParsingProps {
    * for, and a highlight then is decoration.
    */
   reviewHighlightNonce?: number;
+  /**
+   * The Split… button on a capture notification: the purchase whose split
+   * sheet should open, by its notification's id. See AIEnteredRow.
+   */
+  splitRequest?: { notificationId: number; nonce: number } | null;
+  /** The sheet for `splitRequest` has opened, or cannot. */
+  onSplitRequestHandled?: () => void;
   enabled: boolean;
   onToggle: (enabled: boolean) => void;
   /** Opens settings on the capture-sources picker, for the health card. */
@@ -135,6 +142,8 @@ interface TransactionParsingProps {
 const TransactionParsing: React.FC<TransactionParsingProps> = ({
   walkthrough = false,
   reviewHighlightNonce = 0,
+  splitRequest = null,
+  onSplitRequestHandled,
   enabled,
   onToggle,
   onOpenCaptureSources,
@@ -1056,6 +1065,8 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
             <div ref={reviewCardRef} data-tour="review-caught">
             <AITransactionsEnteredCard
               highlightNonce={reviewHighlightNonce}
+              splitRequest={splitRequest}
+              onSplitRequestHandled={onSplitRequestHandled}
               aiTransactions={aiTransactions}
               budgets={budgets}
               hiddenCategories={hiddenCategories}

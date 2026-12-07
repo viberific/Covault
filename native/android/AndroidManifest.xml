@@ -187,6 +187,16 @@
             </intent-filter>
         </service>
 
+        <!--
+            The category and Undo buttons on a capture notification. Not
+            exported: only Covault's own notifications reach it, through the
+            PendingIntents NotificationListener builds.
+        -->
+        <receiver
+            android:name=".QuickFileReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- Boot receiver to restart notification listener after reboot -->
         <receiver
             android:name=".BootReceiver"

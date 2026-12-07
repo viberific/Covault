@@ -358,6 +358,51 @@ final class WidgetDeltaStore {
         }
     }
 
+    /**
+     * The two categories to offer as buttons on this capture's notification,
+     * or null for no buttons.
+     *
+     * The app works the pair out (quickFileChoicesByShop in
+     * app/components/review/quickFileChoices.ts: a shop filed under two or
+     * more real categories, switched-off categories left out, most-used
+     * first) and sends it along with each of that shop's rules. This only has
+     * to find the shop, and it is stricter about that than matchFor: an exact
+     * match, or a prefix rule the name starts with. A "contains" match is a
+     * guess about which shop this is, and a button that files money on a
+     * guess is worse than no button — the purchase still waits in Review.
+     */
+    static String[] quickFileFor(Context context, String vendor) {
+        String key = normalize(vendor);
+        if (key.isEmpty()) return null;
+        try {
+            JSONArray rules = new JSONArray(prefs(context).getString(RULES_KEY, "[]"));
+            String[] prefixMatch = null;
+            for (int i = 0; i < rules.length(); i++) {
+                JSONObject r = rules.optJSONObject(i);
+                if (r == null) continue;
+                String matchKey = normalize(r.optString("matchKey", ""));
+                if (matchKey.isEmpty()) continue;
+                boolean exact = key.equals(matchKey);
+                boolean prefix = "prefix".equals(r.optString("matchType", "")) && key.startsWith(matchKey);
+                if (!exact && !prefix) continue;
+                String[] pair = pairOf(r.optJSONArray("quickFile"));
+                if (exact) return pair;
+                if (prefixMatch == null) prefixMatch = pair;
+            }
+            return prefixMatch;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String[] pairOf(JSONArray names) {
+        if (names == null || names.length() < 2) return null;
+        String first = names.optString(0, "").trim();
+        String second = names.optString(1, "").trim();
+        if (first.isEmpty() || second.isEmpty() || first.equalsIgnoreCase(second)) return null;
+        return new String[] { first, second };
+    }
+
     private static String normalize(String s) {
         if (s == null) return "";
         return s.toLowerCase(Locale.US).replaceAll("\\s+", "");

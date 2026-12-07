@@ -13,6 +13,7 @@ import { detectFuelHoldPlaceholder } from '../../../../lib/capture/fuelHold';
 import { isFuelHoldResolved } from '../../../../lib/capture/localNotificationMemory';
 import { useSpinHighlight } from '../../../../hooks/useSpinHighlight';
 import { hasEverCaptured } from '../../../../lib/capture/reviewQueue';
+import { readCaptureNotificationMarker } from '../../../../lib/capture/captureNotificationMarker';
 
 interface AITransactionsEnteredCardProps {
   /**
@@ -21,6 +22,9 @@ interface AITransactionsEnteredCardProps {
    * waiting, so "something needs you" resolves to "these ones".
    */
   highlightNonce?: number;
+  /** A purchase whose split sheet should open; see TransactionParsing. */
+  splitRequest?: { notificationId: number; nonce: number } | null;
+  onSplitRequestHandled?: () => void;
   aiTransactions: Transaction[];
   budgets: BudgetCategory[];
   /**
@@ -94,6 +98,8 @@ const EMPTY_OVERRIDES: VendorOverride[] = [];
 
 const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
   highlightNonce = 0,
+  splitRequest = null,
+  onSplitRequestHandled,
   aiTransactions,
   budgets,
   hiddenCategories = [],
@@ -385,6 +391,12 @@ const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
                   onAmountCorrected={onAmountCorrected}
                   allTransactions={allTransactions}
                   onSettleFuelHold={onSettleFuelHold}
+                  openSplitNonce={
+                    splitRequest && readCaptureNotificationMarker(tx.raw_notification) === splitRequest.notificationId
+                      ? splitRequest.nonce
+                      : 0
+                  }
+                  onSplitRequestHandled={onSplitRequestHandled}
                 />
                 </div>
               );

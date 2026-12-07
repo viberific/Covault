@@ -169,6 +169,7 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "it filed as Other and now keeps filing as Other" | `app/lib/vendors/vendorOverrideWrite.ts` / `useVendorOverrides.ts` refuse to teach a rule for Other in the first place; `notificationProcessor.ts` step 5a-i-b ignores an existing Other rule when the rest of the merchant agrees on something real. See Invariants |
 | "a new location of a shop I always file the same way still goes to Review" | `app/lib/vendors/merchantBranchRule.ts`, applied at step 5a-i-c of `app/lib/capture/notificationCategoryAssignment.ts`. Needs two agreeing branches and refuses department words. See Invariants |
 | "the Review row shows two category buttons" / "picking one changed where that shop files" | `app/components/review/quickFileChoices.ts` → `handleChangeCaughtCategory` in `TransactionParsing.tsx`. A shop filed two ways offers both; a pick files that purchase only and never rewrites the shop's rules |
+| "the buttons on the purchase notification didn't show / filed the wrong thing" | `WidgetDeltaStore.quickFileFor` (which shops get buttons; the pair is worked out by `quickFileChoicesByShop` in `app/components/review/quickFileChoices.ts` and mirrored with the rules) → `native/android/QuickFileReceiver.java` (the tap is written down, never filed natively) → `app/lib/capture/notificationQuickFile.ts` (the app files it, finding the row by its notification id). See Invariants |
 | "I split a purchase and a total is wrong" / "the split didn't save" | `app/lib/transactions/splitPurchase.ts` (stored whole, drawn as two parts) → `normalizeTransactions` in `app/components/Dashboard/useNormalizedTransactions.ts` (where the parts are made) → `supabase/migrations/2026_12_split_purchases.sql` (the columns it needs). See Invariants |
 | "it taught the same restaurant chain twice" / "I want one lesson to cover every branch" | `app/lib/vendors/chainVendorKeys.ts` — a short, hand-curated list of single-category chains get a `prefix` rule instead of a branch-specific `exact` one. See Invariants |
 | "the merchant name has a dot / a store number / a branch on it" | `stripVendorNoise` in `app/lib/capture/deviceTransactionParser.ts` — the display name IS the merchant's identity, so every stray spelling costs a rule. See Invariants |
@@ -842,6 +843,21 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   vendor rule and are refused on refunds, recurring entries and fuel holds.
   `splitPurchaseCountsInBoth.test.ts` and `splitPurchaseEditsWhole.test.tsx`
   pin it.
+
+- **A tap on a capture notification's button is written down on the phone
+  and filed by the app, never filed natively.** With the app closed the
+  purchase may still be in the native queue and the database needs the
+  session only the WebView holds, so `QuickFileReceiver` commits the choice
+  against the notification's id and the app finds the row by the same id
+  (the marker in `raw_notification`) after draining the queue. A purchase
+  already filed or split inside the app wins over an earlier tap, and Undo
+  only ever puts a filed purchase back in Review. Buttons appear only for a
+  shop filed two ways that the phone matches exactly or by a prefix rule,
+  never on an email, a quiet capture or a fuel hold, and every button needs
+  the phone unlocked. The app keeps that notification standing instead of
+  swapping in its own, which has no buttons. A tap teaches no rule, like the
+  same buttons on the Review row. `notificationQuickFileButtons.test.ts` and
+  `notificationQuickFile.test.ts` pin it.
 
 - **React Query caches screen-level reads only — never transactions, budgets
   or settings.** `app/lib/cache/queryClient.ts` holds reads a screen makes when it

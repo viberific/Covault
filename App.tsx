@@ -327,6 +327,8 @@ const App: React.FC = () => {
     onTransactionDetected: handleAddTransaction,
     onAutoAcceptedTransaction: handleAutoAcceptedTransaction,
     onAIProcessingResult: handleAIProcessingResult,
+    // A purchase filed from its notification's buttons: the same reload.
+    onQuickFiled: handleAIProcessingResult,
   });
 
   const refreshMonitoredAppsAndScan = useCallback(async () => {

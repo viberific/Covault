@@ -2483,16 +2483,13 @@ public class NotificationListener extends NotificationListenerService {
      *         by the dedup below. False means the user has no Covault-side
      *         record of this purchase in the shade.
      */
-    private boolean notifyCaptured(Double amount, String vendor, String rawText) {
+    private boolean notifyCaptured(Double amount, String vendor, String rawText, String[] quickFile) {
         // Nothing useful to show without an amount.
         if (amount == null) {
             Log.w(TAG, "CAPTURE-DIAG notify=skipped reason=no-amount");
             return false;
         }
         try {
-            boolean haveVendor = vendor != null && !vendor.isEmpty();
-            String merchant = haveVendor ? vendor : "a purchase";
-
             String dedupKey = captureDedupKey(amount, vendor, rawText);
             long now = System.currentTimeMillis();
             // Locked because cancelCaptureNotification prunes the same map from
@@ -2534,39 +2531,113 @@ public class NotificationListener extends NotificationListenerService {
                 recentCaptureNotifications.put(dedupKey, now);
             }
 
-            Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
-            android.app.PendingIntent contentIntent = null;
-            if (open != null) {
-                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                // The notification says "tap to review", so say where to land.
-                // MainActivity stashes this for the WebView to pick up, since
-                // JS isn't running yet on a cold start. See MainActivity and
-                // CovaultNotificationPlugin.consumePendingRoute.
-                open.putExtra(ROUTE_EXTRA, ROUTE_REVIEW);
-                contentIntent = android.app.PendingIntent.getActivity(
-                    this, 0, open,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
-                );
-            }
-
-            int smallIcon = getResources().getIdentifier("ic_stat_dollar", "drawable", getPackageName());
-            if (smallIcon == 0) smallIcon = android.R.drawable.ic_menu_info_details;
-
             androidx.core.app.NotificationCompat.Builder b =
-                new androidx.core.app.NotificationCompat.Builder(this, CAPTURE_CHANNEL_ID)
-                    .setSmallIcon(smallIcon)
-                    .setContentTitle(String.format(java.util.Locale.US, "$%.2f at %s", amount, merchant))
-                    .setContentText("Captured — tap to review")
-                    .setAutoCancel(true)
-                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT);
-            if (contentIntent != null) b.setContentIntent(contentIntent);
-
+                buildCaptureNotification(this, dedupKey.hashCode(), amount, vendor, quickFile);
             nm.notify(dedupKey.hashCode(), b.build());
             return true;
         } catch (Exception e) {
             Log.e(TAG, "Error posting capture notification", e);
             return false;
         }
+    }
+
+    /** Route carried by the Split… button: "split:<notification id>". */
+    static final String ROUTE_SPLIT_PREFIX = "split:";
+
+    /**
+     * The "$X at Y — captured" notification, as posted on capture and as put
+     * back by QuickFileReceiver when a choice is undone.
+     *
+     * With `quickFile` (a shop filed two ways, see
+     * WidgetDeltaStore.quickFileFor) it carries three buttons:
+     * [first category] [Split…] [second category]. Android allows three, and
+     * draws them all as the same plain text, so Split… is told apart by its
+     * place in the middle and by its dots, which say "this opens something"
+     * where the other two say "this files it".
+     *
+     * Every button asks for the phone to be unlocked first (Android 12 and
+     * newer; older versions ignore it). Filing money from the lock screen is
+     * something anyone holding the phone could do.
+     */
+    static androidx.core.app.NotificationCompat.Builder buildCaptureNotification(
+            Context context, int id, Double amount, String vendor, String[] quickFile) {
+        boolean haveVendor = vendor != null && !vendor.isEmpty();
+        String merchant = haveVendor ? vendor : "a purchase";
+
+        int smallIcon = context.getResources().getIdentifier("ic_stat_dollar", "drawable", context.getPackageName());
+        if (smallIcon == 0) smallIcon = android.R.drawable.ic_menu_info_details;
+
+        boolean withButtons = quickFile != null && quickFile.length >= 2;
+        androidx.core.app.NotificationCompat.Builder b =
+            new androidx.core.app.NotificationCompat.Builder(context, CAPTURE_CHANNEL_ID)
+                .setSmallIcon(smallIcon)
+                .setContentTitle(String.format(java.util.Locale.US, "$%.2f at %s", amount, merchant))
+                .setContentText(withButtons ? "Captured — pick where it goes, or tap to review" : "Captured — tap to review")
+                .setAutoCancel(true)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT);
+
+        // The notification says "tap to review", so say where to land.
+        // MainActivity stashes this for the WebView to pick up, since JS isn't
+        // running yet on a cold start. See MainActivity and
+        // CovaultNotificationPlugin.consumePendingRoute.
+        android.app.PendingIntent review = openApp(context, ROUTE_REVIEW, 0);
+        if (review != null) b.setContentIntent(review);
+
+        if (withButtons) {
+            b.addAction(fileAction(context, id, amount, vendor, quickFile, 0));
+            // Nothing to divide on a charge of a dollar or less, which the
+            // split sheet refuses too (splitRange in splitPurchase.ts).
+            if (amount != null && amount > 1) {
+                android.app.PendingIntent split = openApp(context, ROUTE_SPLIT_PREFIX + id,
+                    id == 0 || id == OPEN_HOME_REQUEST ? 2 : id);
+                if (split != null) {
+                    b.addAction(new androidx.core.app.NotificationCompat.Action.Builder(
+                            0, "Split…", split)
+                        .setAuthenticationRequired(true)
+                        .build());
+                }
+            }
+            b.addAction(fileAction(context, id, amount, vendor, quickFile, 1));
+        }
+        return b;
+    }
+
+    private static androidx.core.app.NotificationCompat.Action fileAction(
+            Context context, int id, Double amount, String vendor, String[] quickFile, int which) {
+        Intent intent = new Intent(context, QuickFileReceiver.class)
+            .setAction(QuickFileReceiver.ACTION_FILE)
+            // A distinct data URI per button, so Android keeps the two
+            // PendingIntents apart rather than treating them as one and
+            // overwriting the first button's category with the second's.
+            .setData(android.net.Uri.parse("covault://quick-file/" + id + "/" + which))
+            .putExtra(QuickFileReceiver.EXTRA_ID, id)
+            .putExtra(QuickFileReceiver.EXTRA_CATEGORY, quickFile[which])
+            .putExtra(QuickFileReceiver.EXTRA_CHOICES, quickFile)
+            .putExtra(QuickFileReceiver.EXTRA_VENDOR, vendor == null ? "" : vendor);
+        if (amount != null) intent.putExtra(QuickFileReceiver.EXTRA_AMOUNT, amount.doubleValue());
+        android.app.PendingIntent pending = android.app.PendingIntent.getBroadcast(
+            context, 0, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        return new androidx.core.app.NotificationCompat.Action.Builder(0, quickFile[which], pending)
+            .setAuthenticationRequired(true)
+            .build();
+    }
+
+    /** Request code for opening Covault with no route; see openApp. */
+    static final int OPEN_HOME_REQUEST = 1;
+
+    /**
+     * Open Covault on `route`. `requestCode` keeps a route that names one
+     * purchase (split:<id>) from replacing another purchase's.
+     */
+    static android.app.PendingIntent openApp(Context context, String route, int requestCode) {
+        Intent open = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+        if (open == null) return null;
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (route != null) open.putExtra(ROUTE_EXTRA, route);
+        return android.app.PendingIntent.getActivity(
+            context, requestCode, open,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
     }
 
     /**
@@ -2611,17 +2682,11 @@ public class NotificationListener extends NotificationListenerService {
             String merchant = haveVendor ? vendor : "a subscription";
             int id = ("recurring-seen:" + captureDedupKey(amount, vendor, null)).hashCode();
 
-            Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
-            android.app.PendingIntent contentIntent = null;
-            if (open != null) {
-                // Home, deliberately not ROUTE_REVIEW: there is nothing there
-                // for this alert to review.
-                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                contentIntent = android.app.PendingIntent.getActivity(
-                    this, 0, open,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
-                );
-            }
+            // Home, deliberately not ROUTE_REVIEW: there is nothing there for
+            // this alert to review. Under its own request code: sharing the
+            // review link's code made Android treat the two as one link and
+            // strip the route from every "tap to review" still in the shade.
+            android.app.PendingIntent contentIntent = openApp(this, null, OPEN_HOME_REQUEST);
 
             int smallIcon = getResources().getIdentifier("ic_stat_dollar", "drawable", getPackageName());
             if (smallIcon == 0) smallIcon = android.R.drawable.ic_menu_info_details;
@@ -2850,6 +2915,20 @@ public class NotificationListener extends NotificationListenerService {
             transaction.put("capture_notification_id",
                 captureNotificationId(amount, vendor, rawText));
 
+            // The two categories offered as buttons on the notification, for a
+            // shop filed two ways. Carried on the capture so the app knows the
+            // notification has buttons and leaves it standing rather than
+            // replacing it with its own, which has none. Never for an email (it
+            // always goes to Review, see the email invariant), a quiet capture
+            // (nothing is announced) or a fuel hold (the amount is a
+            // placeholder, so it is not ready to be filed from the shade).
+            String[] quickFile = (fromEmail || captureQuietly || looksLikePreAuthHold(rawText))
+                ? null
+                : WidgetDeltaStore.quickFileFor(this, vendor);
+            if (quickFile != null) {
+                transaction.put("quick_file", new JSONArray(java.util.Arrays.asList(quickFile)));
+            }
+
             // Persist first, so the transaction survives even if no receiver is
             // listening right now (app closed/backgrounded).
             boolean queued = queueTransaction(transaction);
@@ -2870,7 +2949,7 @@ public class NotificationListener extends NotificationListenerService {
             // alert we never replaced.
             boolean notified = false;
             if (!captureQuietly && (!fromScan || !alreadySecured)) {
-                notified = notifyCaptured(amount, vendor, rawText);
+                notified = notifyCaptured(amount, vendor, rawText, quickFile);
             }
 
             // Broadcast to the app

@@ -33,6 +33,7 @@ public class CovaultNotificationPlugin extends Plugin {
     private static final String TRANSACTION_ACTION = "com.covault.app.TRANSACTION_DETECTED";
 
     private BroadcastReceiver transactionReceiver;
+    private BroadcastReceiver quickFileReceiver;
 
     @Override
     public void load() {
@@ -58,6 +59,7 @@ public class CovaultNotificationPlugin extends Plugin {
                                 event.put("capture_notification_id",
                                     json.optInt("capture_notification_id"));
                             }
+                            putQuickFile(event, json);
 
                             // Send to JavaScript listeners
                             notifyListeners("transactionDetected", event);
@@ -77,6 +79,22 @@ public class CovaultNotificationPlugin extends Plugin {
             getContext().registerReceiver(transactionReceiver, filter);
         }
         Log.i(TAG, "Transaction broadcast receiver registered");
+
+        // A button on a capture notification was tapped while the app is
+        // running. The choice is already on disk (QuickFileReceiver); this only
+        // says "look now" so the purchase is filed without waiting for a launch.
+        quickFileReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                notifyListeners("quickFileChosen", new JSObject());
+            }
+        };
+        IntentFilter quickFilter = new IntentFilter(QuickFileReceiver.ACTION_CHOSEN);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getContext().registerReceiver(quickFileReceiver, quickFilter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            getContext().registerReceiver(quickFileReceiver, quickFilter);
+        }
 
         // Auto-detect installed banking apps and save to SharedPreferences
         // so the NotificationListener can monitor them immediately,
@@ -152,6 +170,13 @@ public class CovaultNotificationPlugin extends Plugin {
         if (transactionReceiver != null) {
             try {
                 getContext().unregisterReceiver(transactionReceiver);
+            } catch (Exception e) {
+                // Already unregistered
+            }
+        }
+        if (quickFileReceiver != null) {
+            try {
+                getContext().unregisterReceiver(quickFileReceiver);
             } catch (Exception e) {
                 // Already unregistered
             }
@@ -498,6 +523,7 @@ public class CovaultNotificationPlugin extends Plugin {
                 if (json.has("capture_notification_id")) {
                     event.put("capture_notification_id", json.optInt("capture_notification_id"));
                 }
+                putQuickFile(event, json);
                 out.put(event);
             }
             Log.i(TAG, "drainPendingNotifications: returning " + out.length() + " queued notifications");
@@ -795,6 +821,40 @@ public class CovaultNotificationPlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+    /** The two categories a capture's notification offered, if it offered any. */
+    private static void putQuickFile(JSObject event, JSONObject json) {
+        org.json.JSONArray names = json.optJSONArray("quick_file");
+        if (names == null || names.length() < 2) return;
+        JSArray out = new JSArray();
+        for (int i = 0; i < names.length(); i++) out.put(names.optString(i, ""));
+        event.put("quick_file", out);
+    }
+
+    /**
+     * Categories chosen from capture notifications and not yet filed, as
+     * {"<notification id>": {"category", "atMs"}}. See QuickFileReceiver.
+     */
+    @PluginMethod
+    public void readQuickFileChoices(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("choices", QuickFileReceiver.read(getContext()));
+        call.resolve(ret);
+    }
+
+    /**
+     * Drop the choices the app has dealt with: {"<id>": atMs}, the atMs it
+     * read, so a newer tap on the same notification is kept.
+     */
+    @PluginMethod
+    public void forgetQuickFileChoices(PluginCall call) {
+        try {
+            QuickFileReceiver.forget(getContext(), new JSONObject(call.getString("handled", "{}")));
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not forget quick-file choices", e);
+        }
     }
 
     /**
