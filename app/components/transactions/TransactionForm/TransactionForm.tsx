@@ -1,18 +1,36 @@
 
 import type React from 'react';
 import { useState, useRef, useMemo } from 'react';
-import AmountInput from '../common/AmountInput';
-import { createManualEntrySchema, MANUAL_AMOUNT_LIMIT_ERROR } from '../../lib/transactions/validation/manualEntry';
-import { type Transaction, type BudgetCategory, Recurrence, TransactionLabel } from '../../types';
-import { getBudgetIcon } from '../common/getBudgetIcon';
-import { cleanVendorInput } from '../../lib/vendors/formatVendorName';
-import { parseLocalDate } from '../../lib/time/dateUtils';
-import { selectableBudgets } from '../../lib/budgets/budgetVisibility';
-import { log } from '../../lib/observability/log';
-import CalendarPicker from '../common/CalendarPicker';
-import CloseButton from '../common/CloseButton';
-import { useDialogInteraction } from '../../hooks/useDialogInteraction';
-import { useDialogExit } from '../../hooks/useDialogExit';
+import AmountInput from '../../common/AmountInput';
+import { createManualEntrySchema, MANUAL_AMOUNT_LIMIT_ERROR } from '../../../lib/transactions/validation/manualEntry';
+import { type Transaction, type BudgetCategory, Recurrence, TransactionLabel } from '../../../types';
+import { getBudgetIcon } from '../../common/getBudgetIcon';
+import { cleanVendorInput } from '../../../lib/vendors/formatVendorName';
+import { parseLocalDate } from '../../../lib/time/dateUtils';
+import { selectableBudgets } from '../../../lib/budgets/budgetVisibility';
+import { log } from '../../../lib/observability/log';
+import CalendarPicker from '../../common/CalendarPicker';
+import CloseButton from '../../common/CloseButton';
+import { useDialogInteraction } from '../../../hooks/useDialogInteraction';
+import { useDialogExit } from '../../../hooks/useDialogExit';
+import SplitSlider from '../../common/SplitSlider';
+import { getBudgetColor } from '../../../lib/budgets/budgetColors';
+import { parseManualAmount } from '../../../lib/money/manualAmount';
+import { getLocalToday } from '../../../lib/time/dateUtils';
+import { compressReceiptPhoto } from '../../../lib/receipts/receiptImage';
+import { readReceiptPhoto } from '../../../lib/receipts/receiptReader';
+import { suggestReceiptMatches } from '../../../lib/receipts/receiptMatch';
+import type { ReceiptReading } from '../../../lib/receipts/receiptParse';
+import { newReceiptPath, removeReceipts, uploadReceipt } from '../../../lib/receipts/receiptStorage';
+import ReceiptField from './ReceiptField';
+import ReceiptViewer from './ReceiptViewer';
+import ReceiptMatchSheet from './ReceiptMatchSheet';
+import { useReceiptDraft } from './useReceiptDraft';
+import {
+  canSplitTransaction,
+  evenFirstShare,
+  withSplit,
+} from '../../../lib/transactions/splitPurchase';
 
 interface VendorHistoryItem {
   vendor: string;
@@ -54,7 +72,24 @@ interface TransactionFormProps {
     budgetId?: string;
     recurrence?: Recurrence;
   };
+  /**
+   * The signed-in person's own purchases, for "which purchase is this
+   * receipt?" after one is photographed from Manual Entry. Without it the
+   * camera still works and simply starts a new entry.
+   */
+  receiptCandidates?: Transaction[];
+  /**
+   * Save a receipt onto an existing purchase (the photo is already uploaded
+   * to `receipt_path`). Resolves whether it saved. Required for the camera
+   * button to offer existing purchases.
+   */
+  onAttachReceipt?: (tx: Transaction) => Promise<boolean>;
 }
+
+const RECEIPT_UPLOAD_ERROR = 'The receipt photo couldn’t be uploaded. Check your connection and try again, or remove the receipt to save without it.';
+const RECEIPT_ATTACH_ERROR = 'The receipt couldn’t be attached. Check your connection and try again.';
+const RECEIPT_PHOTO_ERROR = 'That photo couldn’t be opened. Try taking it again.';
+const RECEIPT_UNREAD_NOTE = 'Receipt attached. It couldn’t be read, so fill in the purchase yourself.';
 
 const EMPTY_CATEGORY_IDS: string[] = [];
 
@@ -82,6 +117,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   onDelete,
   onVendorOverrideUpdated,
   initialValues,
+  receiptCandidates,
+  onAttachReceipt,
 }) => {
   const [vendor, setVendor] = useState(initialTransaction?.vendor || initialValues?.vendor || '');
   const [amountStr, setAmountStr] = useState(() => {
@@ -117,11 +154,97 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   const [showCalendar, setShowCalendar] = useState(false);
 
   const isAITransaction = initialTransaction?.label === 'Automatic';
+
+  // ── The receipt ──
+  // A projected occurrence of a subscription has no receipt of its own, and a
+  // partner's purchase can be looked at but only its owner can change it.
+  const isProjectedEntry = String(initialTransaction?.id ?? '').startsWith('projected-');
+  const ownsEntry = !initialTransaction?.user_id || initialTransaction.user_id === userId;
+  const receipt = useReceiptDraft(isProjectedEntry ? null : initialTransaction?.receipt_path ?? null);
+  const [preparingReceipt, setPreparingReceipt] = useState(false);
+  const [showReceipt, setShowReceipt] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [receiptNote, setReceiptNote] = useState<string | null>(null);
+  const [receiptMatches, setReceiptMatches] = useState<{ reading: ReceiptReading; matches: Transaction[] } | null>(null);
+  const [attachingId, setAttachingId] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const scanInputRef = useRef<HTMLInputElement>(null);
+  // The camera in the header: a new entry only, and not during the walkthrough.
+  const canScan = !initialTransaction && !initialValues;
   const amountInputRef = useRef<HTMLInputElement>(null);
   const vendorInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const handleClose = () => close(onClose);
+
+  /** Put what the receipt says into whichever fields are still empty. */
+  const fillFromReceipt = (reading: ReceiptReading | null) => {
+    if (!reading) {
+      setReceiptNote(RECEIPT_UNREAD_NOTE);
+      return;
+    }
+    if (reading.total !== null && amountStr.trim() === '') {
+      setAmountStr(reading.total.toFixed(2));
+      setAmountError(null);
+    }
+    if (reading.shop && vendor.trim() === '') setVendor(reading.shop);
+    if (reading.date) setDate(reading.date);
+    setReceiptNote(null);
+  };
+
+  /** A photo chosen from the Receipt line, or taken from the header camera. */
+  const handleReceiptPhoto = async (file: File, scan: boolean) => {
+    setReceiptError(null);
+    setReceiptNote(null);
+    setPreparingReceipt(true);
+    let photo: Blob;
+    try {
+      photo = await compressReceiptPhoto(file);
+    } catch {
+      setPreparingReceipt(false);
+      setReceiptError(RECEIPT_PHOTO_ERROR);
+      return;
+    }
+    receipt.attach(photo);
+    if (!scan) {
+      setPreparingReceipt(false);
+      return;
+    }
+    const today = getLocalToday();
+    const reading = await readReceiptPhoto(photo, today);
+    setPreparingReceipt(false);
+    const matches = reading && onAttachReceipt
+      ? suggestReceiptMatches(reading, receiptCandidates ?? [], userId, today)
+      : [];
+    if (reading && matches.length > 0) setReceiptMatches({ reading, matches });
+    else fillFromReceipt(reading);
+  };
+
+  /** The receipt belongs to a purchase already on the books. */
+  const handleAttachToExisting = async (tx: Transaction) => {
+    if (!receipt.photo || !onAttachReceipt || attachingId) return;
+    setAttachError(null);
+    setAttachingId(tx.id);
+    const path = newReceiptPath(userId, tx.id);
+    try {
+      await uploadReceipt(path, receipt.photo);
+    } catch (err: unknown) {
+      log.warn('[receipts] upload failed', err);
+      setAttachingId(null);
+      setAttachError(RECEIPT_ATTACH_ERROR);
+      return;
+    }
+    const saved = await onAttachReceipt({ ...tx, receipt_path: path }).catch(() => false);
+    if (!saved) {
+      void removeReceipts([path]);
+      setAttachingId(null);
+      setAttachError(RECEIPT_ATTACH_ERROR);
+      return;
+    }
+    setAttachingId(null);
+    setReceiptMatches(null);
+    handleClose();
+  };
 
   const handleDialogKeyDown = useDialogInteraction(dialogRef, handleClose, { disabled: isClosing });
 
@@ -182,8 +305,42 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     initialTransaction?.budget_id ?? initialValues?.budgetId ?? null
   );
 
+  // ── Splitting one purchase between two vaults ──
+  //
+  // Off until asked for, so a tap on another vault still means "move it
+  // there", exactly as it always has. With Split on, a second tap adds a
+  // second vault and the slider appears; a tap on a third replaces the
+  // second. See App/Lib/Transactions/splitPurchase.ts for what is stored.
+  const initialSplit = initialTransaction?.split ?? null;
+  const [splitMode, setSplitMode] = useState(initialSplit !== null);
+  const [secondId, setSecondId] = useState<string | null>(initialSplit?.budget_id ?? null);
+  const [splitFirst, setSplitFirst] = useState<number>(() =>
+    initialTransaction && initialSplit
+      ? Math.round(initialTransaction.amount - initialSplit.amount)
+      : 0,
+  );
+
   const toggleCategory = (id: string) => {
-    setSelectedId(prev => (prev === id ? null : id));
+    if (!splitActive) {
+      setSelectedId(prev => (prev === id ? null : id));
+      return;
+    }
+    if (id === selectedId) {
+      // The first goes; the second, if any, becomes the only one.
+      setSelectedId(secondId);
+      setSecondId(null);
+      return;
+    }
+    if (id === secondId) {
+      setSecondId(null);
+      return;
+    }
+    if (!selectedId) {
+      setSelectedId(id);
+      return;
+    }
+    if (!secondId) setSplitFirst(evenFirstShare(enteredAmount ?? 0) ?? 0);
+    setSecondId(id);
   };
 
   // The vaults on offer: the categories the user has enabled, plus whichever
@@ -217,6 +374,17 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     weekday: 'short', month: 'short', day: 'numeric'
   });
   const isFormValid = entryValidation.success && !amountError;
+
+  // Whether this entry can be split right now. A refund, a recurring entry and
+  // a charge of a dollar or less cannot (see canSplitTransaction).
+  const enteredAmount = parseManualAmount(amountStr);
+  const splitAllowed = !isRefund && enteredAmount !== null
+    && canSplitTransaction({ amount: enteredAmount, recurrence });
+  const splitActive = splitMode && splitAllowed;
+  const splitPair = splitActive && selectedId && secondId && selectedId !== secondId
+    ? [vaults.find(b => b.id === selectedId), vaults.find(b => b.id === secondId)] as const
+    : null;
+  const isSplit = !!(splitPair && splitPair[0] && splitPair[1]);
   const canSubmit = isFormValid && !isSaving;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -225,9 +393,27 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     if (isSaving) return;
     setIsSaving(true);
     const draft = entryValidation.data;
+    const entryId = initialTransaction?.id || generateUUID();
 
-    const tx: Transaction = {
-      id: initialTransaction?.id || generateUUID(),
+    // A new receipt photo goes up first, so the saved purchase never points
+    // at a photo that is not there. If it cannot, nothing is saved and the
+    // sheet stays open saying why.
+    let receiptPath: string | null | undefined = receipt.unchangedOrRemoved();
+    if (receipt.photo && ownsEntry && !isProjectedEntry) {
+      const path = newReceiptPath(userId, entryId);
+      try {
+        await uploadReceipt(path, receipt.photo);
+      } catch (err: unknown) {
+        log.warn('[receipts] upload failed', err);
+        setReceiptError(RECEIPT_UPLOAD_ERROR);
+        setIsSaving(false);
+        return;
+      }
+      receiptPath = path;
+    }
+
+    const entered: Transaction = {
+      id: entryId,
       vendor: draft.vendor,
       amount: draft.isRefund ? -draft.amount : draft.amount,
       date: draft.date + 'T12:00:00.000Z',
@@ -239,11 +425,19 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
       user_id: userId,
       userName,
       is_projected: false,
-      created_at: initialTransaction?.created_at || new Date().toISOString()
+      created_at: initialTransaction?.created_at || new Date().toISOString(),
+      ...(receiptPath !== undefined ? { receipt_path: receiptPath } : {}),
     };
+    // Split, or not split — and when an existing split is being taken away,
+    // say so (null), so the stored columns are emptied rather than left.
+    const tx: Transaction = isSplit && secondId
+      ? withSplit(entered, [draft.budgetId, secondId], splitFirst)
+      : initialSplit
+        ? { ...entered, split: null }
+        : entered;
 
     // Notify about vendor override changes for AI transactions (only on save)
-    if (isAITransaction && onVendorOverrideUpdated && initialTransaction) {
+    if (isAITransaction && onVendorOverrideUpdated && initialTransaction && !tx.split) {
       const vendorChanged = draft.vendor !== cleanVendorInput(initialTransaction.vendor || '');
       const categoryChanged = tx.budget_id !== initialTransaction.budget_id;
       if (vendorChanged) {
@@ -372,7 +566,41 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
               </span>
             )}
           </div>
-          <CloseButton onClick={handleClose} />
+          <div className="flex items-center gap-2">
+            {canScan && (
+              <button
+                type="button"
+                onClick={() => scanInputRef.current?.click()}
+                disabled={preparingReceipt}
+                aria-busy={preparingReceipt}
+                aria-label={preparingReceipt ? 'Reading receipt' : 'Photograph a receipt'}
+                className={`p-2.5 bg-slate-100 dark:bg-slate-800 rounded-full transition-transform duration-200 active:scale-[0.97] ${preparingReceipt ? 'motion-safe:animate-pulse' : ''}`}
+              >
+                <svg aria-hidden="true" className="w-6 h-6 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 8.5A2.5 2.5 0 015.5 6h1.6l1.4-2h7l1.4 2h1.6A2.5 2.5 0 0121 8.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z" />
+                  <circle cx="12" cy="13" r="3.5" />
+                </svg>
+              </button>
+            )}
+            <CloseButton onClick={handleClose} />
+          </div>
+          {canScan && (
+            <input
+              ref={scanInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              data-testid="receipt-camera-input"
+              className="hidden"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleReceiptPhoto(file, true);
+              }}
+            />
+          )}
         </div>
 
         <form onSubmit={handleSubmit} aria-label={initialTransaction ? 'Edit entry' : 'Manual entry'} className="flex min-h-0 flex-1 flex-col gap-4">
@@ -533,10 +761,26 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide">
                   Target Vault
                 </span>
-                {!vaultUnlocked && (
+                {!vaultUnlocked ? (
                   <span className="text-[10px] font-medium text-slate-600 dark:text-slate-400 tracking-wide">
                     {hasAmount ? 'Name the vendor first' : 'Enter the amount first'}
                   </span>
+                ) : splitAllowed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (splitMode) setSecondId(null);
+                      setSplitMode(on => !on);
+                    }}
+                    aria-pressed={splitMode}
+                    className={`min-h-9 px-3.5 text-[11px] font-semibold tracking-wide rounded-full border transition-all dialog-transition active:scale-[0.97] ${
+                      splitMode
+                        ? 'border-emerald-500/50 bg-emerald-50/60 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'
+                        : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {splitMode ? (secondId ? 'Split' : 'Pick a second vault') : 'Split'}
+                  </button>
                 )}
               </div>
 
@@ -561,7 +805,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 }`}
               >
                 {vaults.map(b => {
-                  const isSelected = selectedId === b.id;
+                  const isSecond = splitActive && secondId === b.id;
+                  const isSelected = selectedId === b.id || isSecond;
 
                   return (
                     <button
@@ -579,6 +824,13 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                         }
                       `}
                     >
+                      {isSplit && isSelected && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-2 right-2 h-2 w-2 rounded-full"
+                          style={{ backgroundColor: getBudgetColor(b.name) }}
+                        />
+                      )}
                       <div className="flex flex-col items-center justify-center">
                         <div className={`flex items-center justify-center w-5 h-5 ${isSelected ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
                           {getBudgetIcon(b.name)}
@@ -591,6 +843,19 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                   );
                 })}
               </div>
+
+              {isSplit && splitPair && splitPair[0] && splitPair[1] && enteredAmount !== null && (
+                <div className="animate-in fade-in dialog-motion rounded-3xl border border-slate-100 bg-slate-50/50 p-4 dark:border-slate-800/30 dark:bg-slate-800/20">
+                  <SplitSlider
+                    total={enteredAmount}
+                    first={{ name: splitPair[0].name, color: getBudgetColor(splitPair[0].name), icon: getBudgetIcon(splitPair[0].name) }}
+                    second={{ name: splitPair[1].name, color: getBudgetColor(splitPair[1].name), icon: getBudgetIcon(splitPair[1].name) }}
+                    value={splitFirst}
+                    onChange={setSplitFirst}
+                    disabled={isSaving}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Date and recurrence are deliberately NOT gated, unlike everything
@@ -617,6 +882,23 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
               </button>
               {dateError && (
                 <p id="transaction-date-error" role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{dateError}</p>
+              )}
+
+              {!isProjectedEntry && (
+                <ReceiptField
+                  hasReceipt={receipt.hasReceipt}
+                  url={receipt.url}
+                  preparing={preparingReceipt}
+                  readOnly={!ownsEntry}
+                  onPick={(file) => void handleReceiptPhoto(file, false)}
+                  onView={() => setShowReceipt(true)}
+                />
+              )}
+              {receiptError && (
+                <p role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{receiptError}</p>
+              )}
+              {receiptNote && !receiptError && (
+                <p role="status" className="px-2 text-xs text-slate-500 dark:text-slate-400">{receiptNote}</p>
               )}
 
               <div data-tour="form-recurrence" className="space-y-3">
@@ -685,6 +967,27 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
           </div>
         </form>
       </div>
+
+      {showReceipt && (
+        <ReceiptViewer
+          url={receipt.url}
+          error={receipt.loadError}
+          onClose={() => setShowReceipt(false)}
+          onRemove={ownsEntry ? () => { receipt.remove(); setReceiptError(null); setReceiptNote(null); setShowReceipt(false); } : undefined}
+        />
+      )}
+
+      {receiptMatches && (
+        <ReceiptMatchSheet
+          matches={receiptMatches.matches}
+          budgets={budgets}
+          attachingId={attachingId}
+          error={attachError}
+          onPick={(tx) => void handleAttachToExisting(tx)}
+          onNew={() => { const { reading } = receiptMatches; setReceiptMatches(null); setAttachError(null); fillFromReceipt(reading); }}
+          onClose={() => { setReceiptMatches(null); setAttachError(null); }}
+        />
+      )}
 
       {showCalendar && (
         <CalendarPicker

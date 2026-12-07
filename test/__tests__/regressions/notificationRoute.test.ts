@@ -119,6 +119,12 @@ describe('parseNotificationRoute', () => {
     expect(parseNotificationRoute(undefined)).toBeNull();
     expect(parseNotificationRoute(42)).toBeNull();
   });
+
+  it('reads the Split… button as the notification id of the purchase to split', () => {
+    expect(parseNotificationRoute('split:-1234567')).toEqual({ splitNotificationId: -1234567 });
+    expect(parseNotificationRoute('split:abc')).toBeNull();
+    expect(parseNotificationRoute('split:')).toBeNull();
+  });
 });
 
 /**

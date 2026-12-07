@@ -179,6 +179,18 @@ if [ "$JAVA_COUNT" -eq 0 ]; then
 fi
 echo "  OK: $JAVA_COUNT custom Java sources synced"
 
+# --- NATIVE LIBRARIES ---
+# Libraries Covault's own Java needs (today: on-device text reading for
+# receipt photos). Kept in native/android/dependencies.gradle so they are
+# covered by the native fingerprint, and applied here because android/ is
+# regenerated on every build. Missing, the Java above fails to compile.
+cp -v "$CUSTOM_DIR/dependencies.gradle" "$ANDROID_DIR/app/covault-dependencies.gradle"
+if ! grep -q "covault-dependencies.gradle" "$ANDROID_DIR/app/build.gradle"; then
+  echo "" >> "$ANDROID_DIR/app/build.gradle"
+  echo "apply from: 'covault-dependencies.gradle'" >> "$ANDROID_DIR/app/build.gradle"
+fi
+echo "  OK: native libraries applied"
+
 # --- MANIFEST ---
 # Two distributions want opposite things here. The sideloaded APK updates
 # itself and looks at which apps are installed; Google Play forbids both. The

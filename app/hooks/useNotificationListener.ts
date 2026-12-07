@@ -15,6 +15,7 @@ import { getBankingApps, isExcludedApp } from '../lib/capture/bankingApps';
 import { allowedSourceKind, isCaptureSourceAllowed, captureSourceName } from '../lib/capture/captureSources';
 import { noteBankAlertSeen } from '../lib/capture/bankHeartbeat';
 import { getLocalToday } from '../lib/time/dateUtils';
+import { applyNotificationQuickFiles } from '../lib/capture/notificationQuickFile';
 
 export interface UseNotificationListenerParams {
   user: User | null;
@@ -25,6 +26,11 @@ export interface UseNotificationListenerParams {
   onAutoAcceptedTransaction?: (tx: Transaction) => void;
   /** Called when AI processes a notification (for the parsing UI) */
   onAIProcessingResult?: (result: AIProcessingResult) => void;
+  /**
+   * Called when a category picked from a capture notification's buttons has
+   * been filed, so the screen can reload. See notificationQuickFile.ts.
+   */
+  onQuickFiled?: () => void;
 }
 
 /**
@@ -62,6 +68,7 @@ export const useNotificationListener = ({
   onTransactionDetected,
   onAutoAcceptedTransaction,
   onAIProcessingResult,
+  onQuickFiled,
 }: UseNotificationListenerParams) => {
   // `settings` is read inside the native event handler but is deliberately not
   // an effect dependency: adding it would re-register the listener on every
@@ -71,6 +78,12 @@ export const useNotificationListener = ({
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  // Same reasoning: read inside native callbacks, never a reason to re-register.
+  const onQuickFiledRef = useRef(onQuickFiled);
+  useEffect(() => {
+    onQuickFiledRef.current = onQuickFiled;
+  }, [onQuickFiled]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -350,7 +363,13 @@ export const useNotificationListener = ({
                   // — and taking the listener's notice down then would leave
                   // them with no notice at all for a purchase whose bank alert
                   // Covault has already suppressed.
-                  void sendExpenseCapturedNotification(
+                  // A shop filed two ways had its buttons put on the
+                  // listener's notification. Replacing it with this one, which
+                  // has none, would take the buttons away the moment the app
+                  // happened to be open — so it stays, unless the purchase was
+                  // filed without review and there is nothing left to choose.
+                  const keepsButtons = (event.quick_file?.length ?? 0) >= 2 && result.autoAccepted !== true;
+                  if (!keepsButtons) void sendExpenseCapturedNotification(
                     result.transactionId,
                     result.vendor || 'Unknown',
                     result.amount || 0,
@@ -453,13 +472,22 @@ export const useNotificationListener = ({
         // dropped for having nobody to file it under, with the bank's own alert
         // already dismissed and the queue already cleared. The effect re-runs
         // when the session lands, and drains then.
-        if (user?.id) void drainQueuedNotifications(handleEvent, user.id);
+        // Picks made from a capture notification's buttons. Run after the
+        // queue is drained, because a pick made with the app closed is usually
+        // about a purchase that is only now becoming a row.
+        const fileNotificationPicks = async () => {
+          if (!user?.id) return;
+          const changed = await applyNotificationQuickFiles(user.id, budgets);
+          if (changed) onQuickFiledRef.current?.();
+        };
+
+        if (user?.id) void drainQueuedNotifications(handleEvent, user.id).then(fileNotificationPicks);
 
         // Also drain when the app comes back to the foreground, so a purchase
         // made while it sat in the background shows up without a manual scan.
         const resumeHandle = await CapApp.addListener('resume', () => {
           if (!user?.id) return;
-          void drainQueuedNotifications(handleEvent, user.id);
+          void drainQueuedNotifications(handleEvent, user.id).then(fileNotificationPicks);
         });
         if (cancelled) {
           // The effect was torn down during that await — a sign-out, or a new
@@ -469,10 +497,20 @@ export const useNotificationListener = ({
           resumeHandle.remove();
           return;
         }
+        // A button tapped while the app is running: file it now.
+        const pickHandle = await covaultNotification.addListener('quickFileChosen', () => {
+          void fileNotificationPicks();
+        });
+        if (cancelled) {
+          resumeHandle.remove();
+          pickHandle.remove();
+          return;
+        }
         const removeListener = cleanup;
         cleanup = () => {
           removeListener?.();
           resumeHandle.remove();
+          pickHandle.remove();
         };
       } catch (e) {
         log.warn(

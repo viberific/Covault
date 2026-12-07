@@ -13,6 +13,7 @@ import { detectFuelHoldPlaceholder } from '../../../../lib/capture/fuelHold';
 import { isFuelHoldResolved } from '../../../../lib/capture/localNotificationMemory';
 import { useSpinHighlight } from '../../../../hooks/useSpinHighlight';
 import { hasEverCaptured } from '../../../../lib/capture/reviewQueue';
+import { readCaptureNotificationMarker } from '../../../../lib/capture/captureNotificationMarker';
 
 interface AITransactionsEnteredCardProps {
   /**
@@ -21,6 +22,9 @@ interface AITransactionsEnteredCardProps {
    * waiting, so "something needs you" resolves to "these ones".
    */
   highlightNonce?: number;
+  /** A purchase whose split sheet should open; see TransactionParsing. */
+  splitRequest?: { notificationId: number; nonce: number } | null;
+  onSplitRequestHandled?: () => void;
   aiTransactions: Transaction[];
   budgets: BudgetCategory[];
   /**
@@ -64,6 +68,8 @@ interface AITransactionsEnteredCardProps {
   onAccept?: (tx: Transaction) => Promise<boolean> | boolean;
   /** File the row under a budget AND remember the pairing as a rule. */
   onChangeCategory?: (tx: Transaction, targetBudgetId: string) => Promise<boolean> | boolean;
+  /** File a row split between two categories. See SplitPurchaseSheet. */
+  onSplit?: (tx: Transaction, budgetIds: [string, string], firstDollars: number) => Promise<boolean> | boolean;
   /** Rules already taught for a given vendor, offered first in the picker. */
   existingRulesFor?: (vendor: string) => ExistingRule[];
   /** Every rule the user has taught, for the rename typeahead. */
@@ -92,6 +98,8 @@ const EMPTY_OVERRIDES: VendorOverride[] = [];
 
 const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
   highlightNonce = 0,
+  splitRequest = null,
+  onSplitRequestHandled,
   aiTransactions,
   budgets,
   hiddenCategories = [],
@@ -113,6 +121,7 @@ const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
   partnerName,
   onAccept,
   onChangeCategory,
+  onSplit,
   existingRulesFor,
   knownRules,
   onAcceptMany,
@@ -375,12 +384,19 @@ const AITransactionsEnteredCard: React.FC<AITransactionsEnteredCardProps> = ({
                   partnerName={partnerName}
                   onAccept={onAccept}
                   onChangeCategory={onChangeCategory}
+                  onSplit={onSplit}
                   existingRules={existingRulesFor?.(tx.vendor)}
                   knownRules={knownRules}
                   onFiled={handleFiled}
                   onAmountCorrected={onAmountCorrected}
                   allTransactions={allTransactions}
                   onSettleFuelHold={onSettleFuelHold}
+                  openSplitNonce={
+                    splitRequest && readCaptureNotificationMarker(tx.raw_notification) === splitRequest.notificationId
+                      ? splitRequest.nonce
+                      : 0
+                  }
+                  onSplitRequestHandled={onSplitRequestHandled}
                 />
                 </div>
               );

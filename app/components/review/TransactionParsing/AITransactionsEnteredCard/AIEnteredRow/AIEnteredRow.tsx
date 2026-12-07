@@ -32,6 +32,8 @@ import Portal from '../../../../common/Portal';
 import { hapticTap, hapticWarn } from '../../../../../lib/native/haptics';
 import { getBudgetColor } from '../../../../../lib/budgets/budgetColors';
 import { quickFileChoices } from '../../../quickFileChoices';
+import SplitPurchaseSheet from './SplitPurchaseSheet';
+import { canSplitTransaction } from '../../../../../lib/transactions/splitPurchase';
 
 // Hoisted for the same reason TransactionItem hoists its formatters:
 // `toLocaleDateString` builds a fresh Intl.DateTimeFormat on every call, and
@@ -69,6 +71,15 @@ interface AIEnteredRowProps {
    * several times.
    */
   onChangeCategory?: (tx: Transaction, targetBudgetId: string) => Promise<boolean> | boolean;
+  /**
+   * File the row split between two categories. Teaches no rule. Absent means
+   * the row offers no split.
+   */
+  onSplit?: (
+    tx: Transaction,
+    budgetIds: [string, string],
+    firstDollars: number,
+  ) => Promise<boolean> | boolean;
   /** Rules already taught for this row's vendor, offered first in the picker. */
   existingRules?: ExistingRule[];
   /** Every rule the user has taught, for the rename typeahead. */
@@ -91,6 +102,13 @@ interface AIEnteredRowProps {
    * takes this amount and this row goes away.
    */
   onSettleFuelHold?: (placeholder: Transaction, charge: Transaction) => Promise<void> | void;
+  /**
+   * Non-zero when the Split… button on this purchase's capture notification
+   * was tapped: open the split sheet. A new value opens it again.
+   */
+  openSplitNonce?: number;
+  /** Told once the request has been acted on, so it is not acted on twice. */
+  onSplitRequestHandled?: () => void;
 }
 
 const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
@@ -107,12 +125,15 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
   partnerName,
   onAccept,
   onChangeCategory,
+  onSplit,
   existingRules,
   knownRules,
   onFiled,
   onAmountCorrected,
   allTransactions,
   onSettleFuelHold,
+  openSplitNonce = 0,
+  onSplitRequestHandled,
 }) => {
   const budgetName = tx.budget_id ? budgets.find((b) => b.id === tx.budget_id)?.name || null : null;
 
@@ -255,6 +276,7 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
   // `pickerMode` is gone: there is only one category action now, and it always
   // teaches. See the note on secondaryActions.
   const [showActions, setShowActions] = useState(false);
+  const [showSplit, setShowSplit] = useState(false);
 
   const handleDismissSoftDup = useCallback((currentTxId: string, similarTxId: string) => {
     markSoftDupDismissed(currentTxId, similarTxId);
@@ -412,6 +434,21 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
     setShowCategoryPicker(true);
   }, []);
 
+  // A fuel hold's figure is a placeholder, so it is not divided until the real
+  // amount is in. See canSplitTransaction.
+  const canSplit = !!onSplit && canSplitTransaction(tx, { isFuelHold: !!fuelHold });
+
+  // Split… on the capture notification. Handled either way, so a purchase
+  // that cannot be split (a refund, a fuel hold) does not keep the request
+  // alive; the row is in front of the person regardless.
+  const handledSplitNonce = useRef(0);
+  useEffect(() => {
+    if (openSplitNonce <= 0 || openSplitNonce === handledSplitNonce.current) return;
+    handledSplitNonce.current = openSplitNonce;
+    if (canSplit) setShowSplit(true);
+    onSplitRequestHandled?.();
+  }, [openSplitNonce, canSplit, onSplitRequestHandled]);
+
   // Everything except the primary action lives in the sheet, so each option gets
   // a full-width target and a label that says what it actually does.
   const secondaryActions = useMemo<RowAction[]>(() => {
@@ -431,6 +468,13 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
         onSelect: () => openPicker(),
       },
     ];
+    if (canSplit && quickChoices.length === 0) {
+      items.push({
+        label: 'Split between two categories',
+        hint: 'Some of this was one thing, some another',
+        onSelect: () => setShowSplit(true),
+      });
+    }
     if (onVendorRenamed) {
       items.push({
         label: 'Rename vendor',
@@ -447,7 +491,7 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
       });
     }
     return items;
-  }, [canAccept, onMarkNotTransaction, onVendorRenamed, openPicker, tx.vendor]);
+  }, [canAccept, canSplit, quickChoices.length, onMarkNotTransaction, onVendorRenamed, openPicker, tx.vendor]);
 
   // Rendered at row level rather than inside the text column, so the buttons
   // align to the card's edge instead of hanging off the vendor name.
@@ -455,23 +499,40 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
     <div className="flex items-center gap-2 mt-3">
       {quickChoices.length > 0 ? (
         <div role="group" aria-label={`File ${tx.vendor} under`} className="flex-1 min-w-0 flex gap-2">
-          {quickChoices.map((budget) => {
+          {quickChoices.map((budget, index) => {
             const color = getBudgetColor(budget.name);
             return (
+              <React.Fragment key={budget.id}>
+              {/* Between the two answers, because a split is "some of each".
+                  Drawn as a neutral outline so it never reads as a third
+                  category. */}
+              {index === 1 && canSplit && (
+                <button
+                  type="button"
+                  onClick={() => setShowSplit(true)}
+                  aria-label={`Split ${tx.vendor} between categories`}
+                  className="shrink-0 inline-flex items-center justify-center min-h-[44px] px-2.5 text-[13px] font-bold tracking-tight rounded-2xl border border-dashed border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 bg-white/60 dark:bg-slate-900/40 active:scale-[0.98] transition-all"
+                >
+                  Split
+                </button>
+              )}
               <button
-                key={budget.id}
                 type="button"
                 onClick={() => fileWith(() => onChangeCategory?.(tx, budget.id))}
                 aria-label={`File as ${budget.name}`}
                 className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 min-h-[44px] px-2 text-[13px] font-bold tracking-tight rounded-2xl border text-slate-700 dark:text-slate-100 shadow-sm active:scale-[0.98] transition-all"
                 style={{ backgroundColor: `${color}26`, borderColor: `${color}66` }}
               >
-                {/* On a narrow phone the word matters more than the icon. */}
-                <span className="w-4 h-4 shrink-0 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 max-[380px]:hidden" style={{ color }} aria-hidden="true">
-                  {getBudgetIcon(budget.name)}
-                </span>
+                {/* The word matters more than the icon: dropped on a narrow
+                    phone, and whenever Split shares the row. */}
+                {!canSplit && (
+                  <span className="w-4 h-4 shrink-0 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 max-[380px]:hidden" style={{ color }} aria-hidden="true">
+                    {getBudgetIcon(budget.name)}
+                  </span>
+                )}
                 <span className="truncate">{budget.name}</span>
               </button>
+              </React.Fragment>
             );
           })}
         </div>
@@ -691,6 +752,24 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
           title={tx.vendor}
           actions={secondaryActions}
           onClose={() => setShowActions(false)}
+        />
+      )}
+
+      {showSplit && onSplit && (
+        <SplitPurchaseSheet
+          vendor={tx.vendor}
+          total={tx.amount}
+          budgets={budgets}
+          hiddenCategories={hiddenCategories}
+          initialIds={
+            quickChoices.length >= 2
+              ? quickChoices.map((b) => b.id)
+              : tx.budget_id ? [tx.budget_id] : []
+          }
+          onClose={() => setShowSplit(false)}
+          onSplit={(budgetIds, firstDollars) => {
+            fileWith(() => onSplit(tx, budgetIds, firstDollars));
+          }}
         />
       )}
 

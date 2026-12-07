@@ -12,6 +12,7 @@ import ErrorBoundary from './app/components/common/ErrorBoundary';
 import UpdateBanner from './app/components/updates';
 import type { AppState, BudgetCategory, Transaction, Toast } from './app/types';
 import { supabase } from './app/lib/api/supabase';
+import { removeAllReceipts } from './app/lib/receipts/receiptStorage';
 import { useAuthState, AuthStatus } from './app/hooks/useAuthState';
 import { useDeepLinks } from './app/hooks/useDeepLinks';
 import { useHardwareBack } from './app/hooks/useHardwareBack';
@@ -327,6 +328,8 @@ const App: React.FC = () => {
     onTransactionDetected: handleAddTransaction,
     onAutoAcceptedTransaction: handleAutoAcceptedTransaction,
     onAIProcessingResult: handleAIProcessingResult,
+    // A purchase filed from its notification's buttons: the same reload.
+    onQuickFiled: handleAIProcessingResult,
   });
 
   const refreshMonitoredAppsAndScan = useCallback(async () => {
@@ -492,6 +495,15 @@ const App: React.FC = () => {
   const handleDeleteAccount = useCallback(async () => {
     const scope = renderedAccountScope;
     if (!scope.userId || !isCurrentAccountDataScope(accountScopeRef, scope)) return;
+    // Receipt photos first. The database cannot remove Storage files, so once
+    // the account is gone nothing could reach them again. A failure stops
+    // here, with nothing deleted, rather than leave photos nobody can remove.
+    if (!(await removeAllReceipts(scope.userId))) {
+      if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
+      setToast({ tone: 'error', message: 'Your receipt photos couldn’t be removed, so your account wasn’t deleted. Check your connection and try again.' });
+      return;
+    }
+    if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
     const result = await callRpc<null>('delete_own_account', {});
     if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
     if (!result.ok) {

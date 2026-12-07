@@ -26,6 +26,8 @@ SCREENS = {
     "mobile-review-filing-dark.png": "Review filing pending, dark",
     "mobile-review-rejected-dark.png": "Review filing rejected, dark",
     "mobile-review-mixed-shop-dark.png": "Review, shop filed two ways, dark",
+    "mobile-review-split-dark.png": "Review, splitting a purchase, dark",
+    "mobile-manual-split-light.png": "Manual entry, split between two vaults, light",
     "mobile-settings-light.png": "Settings, light",
 }
 MAX_PNG = 2 * 1024 * 1024

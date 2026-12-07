@@ -90,6 +90,14 @@ export interface TransactionDetectedEvent {
    */
   title?: string;
   body?: string;
+
+  /**
+   * The two categories the capture notification offers as buttons, for a
+   * shop filed two ways. Present means the notification has buttons, so the
+   * app leaves it standing instead of replacing it with its own, which has
+   * none. Absent for every other capture and on an older APK.
+   */
+  quick_file?: string[];
 }
 
 export interface CovaultNotificationPlugin {
@@ -263,10 +271,27 @@ export interface CovaultNotificationPlugin {
    */
   clearAccountData(): Promise<void>;
 
+  /**
+   * Categories picked from capture notifications and not filed yet, as a JSON
+   * object {"<notification id>": {category, atMs}}. A category of
+   * QUICK_FILE_UNDO means the pick was undone. Prefer
+   * `readQuickFileChoices` below, which tolerates an older APK.
+   */
+  readQuickFileChoices(): Promise<{ choices: string }>;
+
+  /** Drop handled picks: JSON {"<notification id>": atMs as read}. */
+  forgetQuickFileChoices(options: { handled: string }): Promise<void>;
+
   // Our event: emits whenever a transaction notification is detected
   addListener(
     eventName: 'transactionDetected',
     listener: (event: TransactionDetectedEvent) => void
+  ): Promise<{ remove: () => void }>;
+
+  /** A notification button was tapped while the app is running. */
+  addListener(
+    eventName: 'quickFileChosen',
+    listener: () => void
   ): Promise<{ remove: () => void }>;
 }
 
@@ -679,7 +704,10 @@ export async function getCaptureDiagnostics(
  * `review` comes from a capture notification or the widget's review pill.
  * `{ budget }` comes from tapping a category row on the widget.
  */
-export type NotificationRoute = 'review' | { budget: string };
+export type NotificationRoute = 'review' | { budget: string } | { splitNotificationId: number };
+
+/** "split:-1234" — mirrors ROUTE_SPLIT_PREFIX in NotificationListener.java. */
+const SPLIT_ROUTE_PREFIX = 'split:';
 
 /** "budget:Groceries" — mirrors ROUTE_BUDGET_PREFIX in NotificationListener.java. */
 const BUDGET_ROUTE_PREFIX = 'budget:';
@@ -694,6 +722,10 @@ export function parseNotificationRoute(raw: unknown): NotificationRoute | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   if (value === 'review') return 'review';
+  if (value.startsWith(SPLIT_ROUTE_PREFIX)) {
+    const id = value.slice(SPLIT_ROUTE_PREFIX.length).trim();
+    return /^-?\d+$/.test(id) ? { splitNotificationId: Number(id) } : null;
+  }
   if (value.startsWith(BUDGET_ROUTE_PREFIX)) {
     const budget = value.slice(BUDGET_ROUTE_PREFIX.length).trim();
     return budget ? { budget } : null;
@@ -726,6 +758,63 @@ export interface WidgetVendorRule {
   matchKey: string;
   matchType: string;
   category: string;
+  /**
+   * For a shop filed two ways, the two category names its capture
+   * notification offers as buttons. See WidgetDeltaStore.quickFileFor.
+   */
+  quickFile?: string[];
+}
+
+/** Marks an undone pick in place of a category name; see QuickFileReceiver.UNDO. */
+export const QUICK_FILE_UNDO = '__undo__';
+
+/** One pick from a capture notification, keyed by that notification's id. */
+export interface QuickFileChoice {
+  notificationId: number;
+  /** A category name, or QUICK_FILE_UNDO. */
+  category: string;
+  atMs: number;
+}
+
+/**
+ * The picks waiting to be filed. Empty on web, on an older APK, and when the
+ * stored value cannot be read.
+ */
+export async function readQuickFileChoices(
+  plugin: CovaultNotificationPlugin | null = covaultNotification,
+): Promise<QuickFileChoice[]> {
+  if (!plugin) return [];
+  try {
+    const { choices } = await plugin.readQuickFileChoices();
+    const parsed: unknown = JSON.parse(choices || '{}');
+    if (!parsed || typeof parsed !== 'object') return [];
+    const out: QuickFileChoice[] = [];
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!/^-?\d+$/.test(key) || !value || typeof value !== 'object') continue;
+      const { category, atMs } = value as { category?: unknown; atMs?: unknown };
+      if (typeof category !== 'string' || !category || typeof atMs !== 'number') continue;
+      out.push({ notificationId: Number(key), category, atMs });
+    }
+    return out;
+  } catch (e) {
+    log.debug('[covaultNotification] readQuickFileChoices unavailable:', e);
+    return [];
+  }
+}
+
+/** Drop picks that have been dealt with. Silent when it cannot. */
+export async function forgetQuickFileChoices(
+  handled: readonly QuickFileChoice[],
+  plugin: CovaultNotificationPlugin | null = covaultNotification,
+): Promise<void> {
+  if (!plugin || handled.length === 0) return;
+  try {
+    const map: Record<string, number> = {};
+    for (const choice of handled) map[String(choice.notificationId)] = choice.atMs;
+    await plugin.forgetQuickFileChoices({ handled: JSON.stringify(map) });
+  } catch (e) {
+    log.debug('[covaultNotification] forgetQuickFileChoices unavailable:', e);
+  }
 }
 
 /**

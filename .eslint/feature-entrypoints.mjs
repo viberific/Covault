@@ -22,6 +22,7 @@ export const appPublicEntries = new Set([
   'app/components/common/Portal',
   'app/components/common/SectionHeader',
   'app/components/common/SettingsCard',
+  'app/components/common/SplitSlider',
   'app/components/common/ToggleSwitch',
   'app/components/Dashboard',
   'app/components/Dashboard/DashboardBalanceSection',

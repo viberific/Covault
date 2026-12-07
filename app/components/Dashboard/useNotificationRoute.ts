@@ -2,7 +2,7 @@
 import { useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
-import { consumePendingRoute, parseNotificationRoute } from '../../lib/native/covaultNotification';
+import { consumePendingRoute, parseNotificationRoute, type NotificationRoute } from '../../lib/native/covaultNotification';
 import { addNotificationTapListener } from '../../lib/native/appNotifications';
 
 /**
@@ -28,6 +28,8 @@ import { addNotificationTapListener } from '../../lib/native/appNotifications';
 export function useNotificationRoute(
   onReview: () => void,
   onBudget?: (budget: string) => void,
+  /** The Split… button on a capture notification: that purchase's notification id. */
+  onSplit?: (notificationId: number) => void,
 ): void {
   const onReviewRef = useRef(onReview);
   useEffect(() => {
@@ -39,16 +41,27 @@ export function useNotificationRoute(
     onBudgetRef.current = onBudget;
   }, [onBudget]);
 
+  const onSplitRef = useRef(onSplit);
+  useEffect(() => {
+    onSplitRef.current = onSplit;
+  }, [onSplit]);
+
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
 
     let cancelled = false;
 
+    const go = (route: NotificationRoute | null) => {
+      if (route === null) return;
+      if (route === 'review') onReviewRef.current();
+      else if ('budget' in route) onBudgetRef.current?.(route.budget);
+      else onSplitRef.current?.(route.splitNotificationId);
+    };
+
     const drain = async () => {
       const route = await consumePendingRoute();
-      if (cancelled || route === null) return;
-      if (route === 'review') onReviewRef.current();
-      else onBudgetRef.current?.(route.budget);
+      if (cancelled) return;
+      go(route);
     };
 
     void drain();
@@ -65,9 +78,7 @@ export function useNotificationRoute(
       .catch(() => {});
 
     const removeTap = addNotificationTapListener((raw) => {
-      const route = parseNotificationRoute(raw);
-      if (route === 'review') onReviewRef.current();
-      else if (route !== null) onBudgetRef.current?.(route.budget);
+      go(parseNotificationRoute(raw));
     });
 
     return () => {

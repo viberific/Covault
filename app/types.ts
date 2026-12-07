@@ -54,6 +54,32 @@ export enum TransactionLabel {
  *  "two real charges in the same month" from "same charge, different day". */
 export type TransactionSource = 'executor' | 'notification' | 'manual' | 'import';
 
+/**
+ * The part of a purchase filed under a second category. The rest of the
+ * purchase stays under the row's own `budget_id`. See
+ * App/Lib/Transactions/splitPurchase.ts.
+ */
+export interface TransactionSplit {
+  budget_id: string;
+  amount: number;
+}
+
+/**
+ * Carried by each of the two parts a split purchase is drawn as: the whole
+ * purchase, so either part can be turned back into the stored row.
+ */
+export interface SplitPartOf {
+  /** The stored row's id. */
+  id: string;
+  /** The full charge. */
+  total: number;
+  /** The first category. */
+  budget_id: string;
+  split: TransactionSplit;
+  /** 0 for the first category's part, 1 for the second's. */
+  part: 0 | 1;
+}
+
 export interface Transaction {
   id: string;
   user_id: string;
@@ -111,6 +137,26 @@ export interface Transaction {
     amount: number;
     date: string;
   };
+  /**
+   * On a stored row: the share filed under a second category. Undefined when
+   * the row is not split (and on databases without the columns); null only
+   * when an edit is taking a split away, which writes the columns back to
+   * empty.
+   */
+  split?: TransactionSplit | null;
+  /**
+   * On one of the two parts a split purchase is drawn as. Never saved — see
+   * `joinSplit` in App/Lib/Transactions/splitPurchase.ts.
+   */
+  splitOf?: SplitPartOf;
+  /**
+   * Where the photo of this purchase's receipt is kept in Storage
+   * ("<user_id>/<file>.jpg"), or null when it has none. Undefined on a
+   * projected occurrence and on rows read before the column existed; an edit
+   * only writes the column when it says something about the receipt. See
+   * app/lib/receipts/receiptStorage.ts.
+   */
+  receipt_path?: string | null;
 
 }
 
