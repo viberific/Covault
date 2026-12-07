@@ -1,6 +1,7 @@
 import type { Transaction } from '../../types';
 import { parseLocalDate } from '../time/dateUtils';
 import { daysApart, isSameCharge, SAME_CHARGE_DAY_TOLERANCE } from './duplicateCharge';
+import { collapseSplits } from './splitPurchase';
 import { addMonths, normalizeRecurrence, occurrenceAfter } from './recurrence';
 
 /**
@@ -80,7 +81,9 @@ export function generateProjectedTransactions(
 
   // The saved rows an occurrence could turn out to be. Anything already
   // carrying a projected id is one of these, not a charge that happened.
-  const realRows = base.filter(
+  // A split purchase is compared whole: the bill resembles the charge, not
+  // either share of it.
+  const realRows = collapseSplits(base).filter(
     (tx) => !(tx.is_projected && String(tx.id || '').startsWith('projected-')),
   );
   // Indexed by day, so the pairing below only ever looks at the handful of rows
@@ -242,6 +245,10 @@ export function generateProjectedTransactions(
       // subscription silently free. Only written when there is something to
       // undo, so every other occurrence keeps exactly the shape it had.
       ...(candidate.source.refunded ? { refunded: false } : {}),
+      // Nor does a receipt: it is the photo of one charge. An occurrence that
+      // carried it would show a paperclip on every future month, and an edit
+      // of that occurrence would write it back to the series' first row.
+      receipt_path: undefined,
       budget_id: getTransactionBudgetId(candidate.source) ?? null,
       id: `projected-${candidate.source.id}-${candidate.date}`,
       date: candidate.date,

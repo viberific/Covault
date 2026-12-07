@@ -32,10 +32,18 @@ export function buildFilePayload(
  */
 export function buildUndoPayload(
   previousBudget: string | null,
+  opts: { unsplit?: boolean } = {},
 ): Record<string, unknown> {
-  return previousBudget
+  const payload: Record<string, unknown> = previousBudget
     ? { caught_cleared: false, budget: previousBudget }
     : { caught_cleared: false };
+  // Undoing a split empties the split columns too. Named only then, because a
+  // database without them refuses any write that mentions them.
+  if (opts.unsplit) {
+    payload.split_budget = null;
+    payload.split_amount = null;
+  }
+  return payload;
 }
 
 /**

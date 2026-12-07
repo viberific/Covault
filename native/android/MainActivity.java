@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CovaultNotificationPlugin.class);
         registerPlugin(CovaultUpdaterPlugin.class);
         registerPlugin(CovaultWidgetPlugin.class);
+        registerPlugin(CovaultReceiptPlugin.class);
         super.onCreate(savedInstanceState);
         // Belt and braces. BridgeActivity.load() already routes the launch
         // intent through onNewIntent below, so this is normally a no-op —

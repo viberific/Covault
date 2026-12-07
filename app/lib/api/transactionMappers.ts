@@ -95,6 +95,13 @@ export const toSupabaseTransaction = (
   // Feb 28 locally).
   const dateStr = tx.date.slice(0, 10);
 
+  // A part of a split purchase is a view of half a row. Saved as a row, it
+  // would replace the whole purchase with one share of it — so it is refused
+  // here, where every write passes. Join it first (splitPurchase.ts).
+  if (tx.splitOf) {
+    throw new Error('A part of a split purchase cannot be saved on its own');
+  }
+
   // Validate required fields
   if (!tx.budget_id) {
     throw new Error(`Transaction must have a valid budget_id (category_id). Got: ${tx.budget_id}`);
@@ -139,6 +146,22 @@ export const toSupabaseTransaction = (
     row.confidence = tx.confidence;
   }
 
+  // The split columns are written only when the caller says something about
+  // them. Most rows never mention a split, and naming a column the database
+  // does not have yet fails the whole write — so an ordinary edit on a vault
+  // that has not run the split migration keeps working. Null clears a split.
+  if (tx.split !== undefined) {
+    row.split_budget = tx.split ? resolveBudgetNameForInsert(tx.split.budget_id, budgets) : null;
+    row.split_amount = tx.split ? Number(tx.split.amount) : null;
+  }
+
+  // The receipt, on the same terms as the split: only when the caller says
+  // something about it, so an ordinary edit never names a column a database
+  // without the receipts migration would refuse. Null takes a receipt off.
+  if (tx.receipt_path !== undefined) {
+    row.receipt_path = tx.receipt_path;
+  }
+
   return row;
 };
 
@@ -173,6 +196,17 @@ export const useFromSupabaseTransaction = () =>
         ? row.date + 'T12:00:00.000Z'
         : new Date(row.date).toISOString(),
       budget_id: resolveBudgetIdFromRow(row),
+      // Present only for a split purchase; see splitPurchase.ts. Left
+      // undefined otherwise, so that an edit which never touched the split
+      // does not write the columns (see toSupabaseTransaction).
+      ...(row.split_budget && row.split_amount != null
+        ? {
+            split: {
+              budget_id: resolveBudgetIdFromRow({ budget: row.split_budget }) as string,
+              amount: parseFloat(row.split_amount),
+            },
+          }
+        : {}),
       recurrence: recurrence,
       // Map DB type enum ('Automatic'|'Manual') to app-level label.
       label: row.type === 'Automatic' ? 'Automatic' : 'Manual',
@@ -193,6 +227,11 @@ export const useFromSupabaseTransaction = () =>
       // time). Powers the "<>" page reviewer's "View original" expander.
       // Null for legacy rows and rows created manually via the form.
       raw_notification: row.raw_notification ?? null,
+      // Only present when the row has a receipt, so an edit that never
+      // touched it leaves the column alone (see toSupabaseTransaction).
+      ...(typeof row.receipt_path === 'string' && row.receipt_path !== ''
+        ? { receipt_path: row.receipt_path }
+        : {}),
       userName: row.user_name || '',
       created_at: row.created_at,
       // Read the source column if the migration has been applied. Falls

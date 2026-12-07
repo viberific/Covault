@@ -1,12 +1,14 @@
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../pr-screenshots.fixtures.ts';
 
 type ScreenshotName = `mobile-${'dashboard' | 'manual-filled' | 'manual-invalid'}-${'dark' | 'light'}.png`
   | 'mobile-review-dark.png' | 'mobile-settings-light.png'
   | 'mobile-review-filing-dark.png' | 'mobile-review-rejected-dark.png'
-  | 'mobile-review-mixed-shop-dark.png';
+  | 'mobile-review-mixed-shop-dark.png' | 'mobile-review-split-dark.png'
+  | 'mobile-manual-split-light.png';
 
 async function capture(page: Page, name: ScreenshotName) {
   const directory = process.env.COVAULT_SCREENSHOT_DIR;
@@ -115,30 +117,70 @@ for (const { theme, htmlClass, captureMore } of [
   });
 }
 
-// A shop the household has filed under two categories: Review offers both as
-// one-tap buttons instead of a single Accept for whichever is more common.
-test.describe('dark PR screenshots of a shop filed two ways', () => {
-  test.use({ screenshotTheme: 'dark' });
+/**
+ * Whether the app being captured has a state yet. pr-screenshots.yml runs the
+ * head's scenarios against the base branch's app too (the "before" run), and
+ * a state a PR introduces does not exist there: its scenario is left out of
+ * that run instead of failing the whole capture. The head's run always
+ * registers it, and fails if the control is missing.
+ */
+const appDirectory = resolve(process.env.COVAULT_SCREENSHOT_APP_DIR ?? process.cwd());
+const capturedAppHas = (sourceFile: string) =>
+  appDirectory === resolve(process.cwd()) || existsSync(join(appDirectory, sourceFile));
 
-  test('captures the Review row offering both categories', async ({ page }) => {
-    await page.route(/\/mock-supabase\/rest\/v1\/overrides(?:\?|$)/, async route => {
-      if (route.request().method() !== 'GET') {
-        await route.fallback();
-        return;
-      }
-      await route.fulfill({ status: 200, json: [
-        { id: 'rule-leisure', proper_name: 'Corner Cafe', match_key: 'cornercafe', match_type: 'exact',
-          category_id: 'Leisure', updated_at: '2026-01-10T12:00:00.000Z' },
-        { id: 'rule-groceries', proper_name: 'Corner Cafe', match_key: 'cornercafe', match_type: 'exact',
-          category_id: 'Groceries', updated_at: '2026-01-11T12:00:00.000Z' },
-      ] });
+// Both states arrive with split purchases (SplitSlider.tsx).
+if (capturedAppHas('app/components/common/SplitSlider.tsx')) {
+  // A shop the household has filed under two categories: Review offers both as
+  // one-tap buttons instead of a single Accept for whichever is more common.
+  test.describe('dark PR screenshots of a shop filed two ways', () => {
+    test.use({ screenshotTheme: 'dark' });
+
+    test('captures the Review row offering both categories', async ({ page }) => {
+      await page.route(/\/mock-supabase\/rest\/v1\/overrides(?:\?|$)/, async route => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback();
+          return;
+        }
+        await route.fulfill({ status: 200, json: [
+          { id: 'rule-leisure', proper_name: 'Corner Cafe', match_key: 'cornercafe', match_type: 'exact',
+            category_id: 'Leisure', updated_at: '2026-01-10T12:00:00.000Z' },
+          { id: 'rule-groceries', proper_name: 'Corner Cafe', match_key: 'cornercafe', match_type: 'exact',
+            category_id: 'Groceries', updated_at: '2026-01-11T12:00:00.000Z' },
+        ] });
+      });
+      await page.goto('/');
+      await expect(page.getByRole('heading', { name: 'Groceries', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Open review', exact: true }).click();
+      // The rules card lists the shop too, so wait on the row's own menu button.
+      await expect(page.getByRole('button', { name: 'More actions for Corner Cafe', exact: true })).toBeVisible();
+      await capture(page, 'mobile-review-mixed-shop-dark.png');
+
+      // Split opens with both of the shop's answers picked, at half and half.
+      await page.getByRole('button', { name: 'Split Corner Cafe between categories', exact: true }).click();
+      await expect(page.getByRole('slider', { name: /^Split between / })).toBeVisible();
+      await capture(page, 'mobile-review-split-dark.png');
     });
-    await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Groceries', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Open review', exact: true }).click();
-    // The rules card lists the shop too, so wait on the row's own menu button.
-    await expect(page.getByRole('button', { name: 'More actions for Corner Cafe', exact: true })).toBeVisible();
-    await capture(page, 'mobile-review-mixed-shop-dark.png');
   });
-});
+
+  // One purchase divided between two vaults in the manual entry form.
+  test.describe('light PR screenshots of a split entry', () => {
+    test.use({ screenshotTheme: 'light' });
+
+    test('captures the form with the split slider', async ({ page }) => {
+      await page.goto('/');
+      await expect(page.getByRole('heading', { name: 'Groceries', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Add transaction', exact: true }).click();
+      const form = page.getByRole('dialog', { name: 'Manual entry', exact: true });
+      await form.getByLabel('Amount', { exact: true }).fill('67.50');
+      await form.getByRole('combobox', { name: 'Vendor' }).fill('Superstore');
+      await form.getByRole('button', { name: 'Groceries', exact: true }).click();
+      await form.getByRole('button', { name: 'Split', exact: true }).click();
+      await form.getByRole('button', { name: 'Leisure', exact: true }).click();
+      const slider = form.getByRole('slider', { name: 'Split between Groceries and Leisure' });
+      await expect(slider).toBeVisible();
+      await slider.scrollIntoViewIfNeeded();
+      await capture(page, 'mobile-manual-split-light.png');
+    });
+  });
+}
 
