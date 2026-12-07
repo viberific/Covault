@@ -1,26 +1,36 @@
 
 import type React from 'react';
 import { useState, useRef, useMemo } from 'react';
-import AmountInput from '../common/AmountInput';
-import { createManualEntrySchema, MANUAL_AMOUNT_LIMIT_ERROR } from '../../lib/transactions/validation/manualEntry';
-import { type Transaction, type BudgetCategory, Recurrence, TransactionLabel } from '../../types';
-import { getBudgetIcon } from '../common/getBudgetIcon';
-import { cleanVendorInput } from '../../lib/vendors/formatVendorName';
-import { parseLocalDate } from '../../lib/time/dateUtils';
-import { selectableBudgets } from '../../lib/budgets/budgetVisibility';
-import { log } from '../../lib/observability/log';
-import CalendarPicker from '../common/CalendarPicker';
-import CloseButton from '../common/CloseButton';
-import { useDialogInteraction } from '../../hooks/useDialogInteraction';
-import { useDialogExit } from '../../hooks/useDialogExit';
-import SplitSlider from '../common/SplitSlider';
-import { getBudgetColor } from '../../lib/budgets/budgetColors';
-import { parseManualAmount } from '../../lib/money/manualAmount';
+import AmountInput from '../../common/AmountInput';
+import { createManualEntrySchema, MANUAL_AMOUNT_LIMIT_ERROR } from '../../../lib/transactions/validation/manualEntry';
+import { type Transaction, type BudgetCategory, Recurrence, TransactionLabel } from '../../../types';
+import { getBudgetIcon } from '../../common/getBudgetIcon';
+import { cleanVendorInput } from '../../../lib/vendors/formatVendorName';
+import { parseLocalDate } from '../../../lib/time/dateUtils';
+import { selectableBudgets } from '../../../lib/budgets/budgetVisibility';
+import { log } from '../../../lib/observability/log';
+import CalendarPicker from '../../common/CalendarPicker';
+import CloseButton from '../../common/CloseButton';
+import { useDialogInteraction } from '../../../hooks/useDialogInteraction';
+import { useDialogExit } from '../../../hooks/useDialogExit';
+import SplitSlider from '../../common/SplitSlider';
+import { getBudgetColor } from '../../../lib/budgets/budgetColors';
+import { parseManualAmount } from '../../../lib/money/manualAmount';
+import { getLocalToday } from '../../../lib/time/dateUtils';
+import { compressReceiptPhoto } from '../../../lib/receipts/receiptImage';
+import { readReceiptPhoto } from '../../../lib/receipts/receiptReader';
+import { suggestReceiptMatches } from '../../../lib/receipts/receiptMatch';
+import type { ReceiptReading } from '../../../lib/receipts/receiptParse';
+import { newReceiptPath, removeReceipts, uploadReceipt } from '../../../lib/receipts/receiptStorage';
+import ReceiptField from './ReceiptField';
+import ReceiptViewer from './ReceiptViewer';
+import ReceiptMatchSheet from './ReceiptMatchSheet';
+import { useReceiptDraft } from './useReceiptDraft';
 import {
   canSplitTransaction,
   evenFirstShare,
   withSplit,
-} from '../../lib/transactions/splitPurchase';
+} from '../../../lib/transactions/splitPurchase';
 
 interface VendorHistoryItem {
   vendor: string;
@@ -62,7 +72,24 @@ interface TransactionFormProps {
     budgetId?: string;
     recurrence?: Recurrence;
   };
+  /**
+   * The signed-in person's own purchases, for "which purchase is this
+   * receipt?" after one is photographed from Manual Entry. Without it the
+   * camera still works and simply starts a new entry.
+   */
+  receiptCandidates?: Transaction[];
+  /**
+   * Save a receipt onto an existing purchase (the photo is already uploaded
+   * to `receipt_path`). Resolves whether it saved. Required for the camera
+   * button to offer existing purchases.
+   */
+  onAttachReceipt?: (tx: Transaction) => Promise<boolean>;
 }
+
+const RECEIPT_UPLOAD_ERROR = 'The receipt photo couldn’t be uploaded. Check your connection and try again, or remove the receipt to save without it.';
+const RECEIPT_ATTACH_ERROR = 'The receipt couldn’t be attached. Check your connection and try again.';
+const RECEIPT_PHOTO_ERROR = 'That photo couldn’t be opened. Try taking it again.';
+const RECEIPT_UNREAD_NOTE = 'Receipt attached. It couldn’t be read, so fill in the purchase yourself.';
 
 const EMPTY_CATEGORY_IDS: string[] = [];
 
@@ -90,6 +117,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   onDelete,
   onVendorOverrideUpdated,
   initialValues,
+  receiptCandidates,
+  onAttachReceipt,
 }) => {
   const [vendor, setVendor] = useState(initialTransaction?.vendor || initialValues?.vendor || '');
   const [amountStr, setAmountStr] = useState(() => {
@@ -125,11 +154,97 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   const [showCalendar, setShowCalendar] = useState(false);
 
   const isAITransaction = initialTransaction?.label === 'Automatic';
+
+  // ── The receipt ──
+  // A projected occurrence of a subscription has no receipt of its own, and a
+  // partner's purchase can be looked at but only its owner can change it.
+  const isProjectedEntry = String(initialTransaction?.id ?? '').startsWith('projected-');
+  const ownsEntry = !initialTransaction?.user_id || initialTransaction.user_id === userId;
+  const receipt = useReceiptDraft(isProjectedEntry ? null : initialTransaction?.receipt_path ?? null);
+  const [preparingReceipt, setPreparingReceipt] = useState(false);
+  const [showReceipt, setShowReceipt] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [receiptNote, setReceiptNote] = useState<string | null>(null);
+  const [receiptMatches, setReceiptMatches] = useState<{ reading: ReceiptReading; matches: Transaction[] } | null>(null);
+  const [attachingId, setAttachingId] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const scanInputRef = useRef<HTMLInputElement>(null);
+  // The camera in the header: a new entry only, and not during the walkthrough.
+  const canScan = !initialTransaction && !initialValues;
   const amountInputRef = useRef<HTMLInputElement>(null);
   const vendorInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
 
   const handleClose = () => close(onClose);
+
+  /** Put what the receipt says into whichever fields are still empty. */
+  const fillFromReceipt = (reading: ReceiptReading | null) => {
+    if (!reading) {
+      setReceiptNote(RECEIPT_UNREAD_NOTE);
+      return;
+    }
+    if (reading.total !== null && amountStr.trim() === '') {
+      setAmountStr(reading.total.toFixed(2));
+      setAmountError(null);
+    }
+    if (reading.shop && vendor.trim() === '') setVendor(reading.shop);
+    if (reading.date) setDate(reading.date);
+    setReceiptNote(null);
+  };
+
+  /** A photo chosen from the Receipt line, or taken from the header camera. */
+  const handleReceiptPhoto = async (file: File, scan: boolean) => {
+    setReceiptError(null);
+    setReceiptNote(null);
+    setPreparingReceipt(true);
+    let photo: Blob;
+    try {
+      photo = await compressReceiptPhoto(file);
+    } catch {
+      setPreparingReceipt(false);
+      setReceiptError(RECEIPT_PHOTO_ERROR);
+      return;
+    }
+    receipt.attach(photo);
+    if (!scan) {
+      setPreparingReceipt(false);
+      return;
+    }
+    const today = getLocalToday();
+    const reading = await readReceiptPhoto(photo, today);
+    setPreparingReceipt(false);
+    const matches = reading && onAttachReceipt
+      ? suggestReceiptMatches(reading, receiptCandidates ?? [], userId, today)
+      : [];
+    if (reading && matches.length > 0) setReceiptMatches({ reading, matches });
+    else fillFromReceipt(reading);
+  };
+
+  /** The receipt belongs to a purchase already on the books. */
+  const handleAttachToExisting = async (tx: Transaction) => {
+    if (!receipt.photo || !onAttachReceipt || attachingId) return;
+    setAttachError(null);
+    setAttachingId(tx.id);
+    const path = newReceiptPath(userId, tx.id);
+    try {
+      await uploadReceipt(path, receipt.photo);
+    } catch (err: unknown) {
+      log.warn('[receipts] upload failed', err);
+      setAttachingId(null);
+      setAttachError(RECEIPT_ATTACH_ERROR);
+      return;
+    }
+    const saved = await onAttachReceipt({ ...tx, receipt_path: path }).catch(() => false);
+    if (!saved) {
+      void removeReceipts([path]);
+      setAttachingId(null);
+      setAttachError(RECEIPT_ATTACH_ERROR);
+      return;
+    }
+    setAttachingId(null);
+    setReceiptMatches(null);
+    handleClose();
+  };
 
   const handleDialogKeyDown = useDialogInteraction(dialogRef, handleClose, { disabled: isClosing });
 
@@ -278,9 +393,27 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     if (isSaving) return;
     setIsSaving(true);
     const draft = entryValidation.data;
+    const entryId = initialTransaction?.id || generateUUID();
+
+    // A new receipt photo goes up first, so the saved purchase never points
+    // at a photo that is not there. If it cannot, nothing is saved and the
+    // sheet stays open saying why.
+    let receiptPath: string | null | undefined = receipt.unchangedOrRemoved();
+    if (receipt.photo && ownsEntry && !isProjectedEntry) {
+      const path = newReceiptPath(userId, entryId);
+      try {
+        await uploadReceipt(path, receipt.photo);
+      } catch (err: unknown) {
+        log.warn('[receipts] upload failed', err);
+        setReceiptError(RECEIPT_UPLOAD_ERROR);
+        setIsSaving(false);
+        return;
+      }
+      receiptPath = path;
+    }
 
     const entered: Transaction = {
-      id: initialTransaction?.id || generateUUID(),
+      id: entryId,
       vendor: draft.vendor,
       amount: draft.isRefund ? -draft.amount : draft.amount,
       date: draft.date + 'T12:00:00.000Z',
@@ -292,7 +425,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
       user_id: userId,
       userName,
       is_projected: false,
-      created_at: initialTransaction?.created_at || new Date().toISOString()
+      created_at: initialTransaction?.created_at || new Date().toISOString(),
+      ...(receiptPath !== undefined ? { receipt_path: receiptPath } : {}),
     };
     // Split, or not split — and when an existing split is being taken away,
     // say so (null), so the stored columns are emptied rather than left.
@@ -432,7 +566,41 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
               </span>
             )}
           </div>
-          <CloseButton onClick={handleClose} />
+          <div className="flex items-center gap-2">
+            {canScan && (
+              <button
+                type="button"
+                onClick={() => scanInputRef.current?.click()}
+                disabled={preparingReceipt}
+                aria-busy={preparingReceipt}
+                aria-label={preparingReceipt ? 'Reading receipt' : 'Photograph a receipt'}
+                className={`p-2.5 bg-slate-100 dark:bg-slate-800 rounded-full transition-transform duration-200 active:scale-[0.97] ${preparingReceipt ? 'motion-safe:animate-pulse' : ''}`}
+              >
+                <svg aria-hidden="true" className="w-6 h-6 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 8.5A2.5 2.5 0 015.5 6h1.6l1.4-2h7l1.4 2h1.6A2.5 2.5 0 0121 8.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z" />
+                  <circle cx="12" cy="13" r="3.5" />
+                </svg>
+              </button>
+            )}
+            <CloseButton onClick={handleClose} />
+          </div>
+          {canScan && (
+            <input
+              ref={scanInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              data-testid="receipt-camera-input"
+              className="hidden"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleReceiptPhoto(file, true);
+              }}
+            />
+          )}
         </div>
 
         <form onSubmit={handleSubmit} aria-label={initialTransaction ? 'Edit entry' : 'Manual entry'} className="flex min-h-0 flex-1 flex-col gap-4">
@@ -716,6 +884,23 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 <p id="transaction-date-error" role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{dateError}</p>
               )}
 
+              {!isProjectedEntry && (
+                <ReceiptField
+                  hasReceipt={receipt.hasReceipt}
+                  url={receipt.url}
+                  preparing={preparingReceipt}
+                  readOnly={!ownsEntry}
+                  onPick={(file) => void handleReceiptPhoto(file, false)}
+                  onView={() => setShowReceipt(true)}
+                />
+              )}
+              {receiptError && (
+                <p role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{receiptError}</p>
+              )}
+              {receiptNote && !receiptError && (
+                <p role="status" className="px-2 text-xs text-slate-500 dark:text-slate-400">{receiptNote}</p>
+              )}
+
               <div data-tour="form-recurrence" className="space-y-3">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide px-2 text-center block">Recurrence</span>
                 <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl">
@@ -782,6 +967,27 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
           </div>
         </form>
       </div>
+
+      {showReceipt && (
+        <ReceiptViewer
+          url={receipt.url}
+          error={receipt.loadError}
+          onClose={() => setShowReceipt(false)}
+          onRemove={ownsEntry ? () => { receipt.remove(); setReceiptError(null); setReceiptNote(null); setShowReceipt(false); } : undefined}
+        />
+      )}
+
+      {receiptMatches && (
+        <ReceiptMatchSheet
+          matches={receiptMatches.matches}
+          budgets={budgets}
+          attachingId={attachingId}
+          error={attachError}
+          onPick={(tx) => void handleAttachToExisting(tx)}
+          onNew={() => { const { reading } = receiptMatches; setReceiptMatches(null); setAttachError(null); fillFromReceipt(reading); }}
+          onClose={() => { setReceiptMatches(null); setAttachError(null); }}
+        />
+      )}
 
       {showCalendar && (
         <CalendarPicker

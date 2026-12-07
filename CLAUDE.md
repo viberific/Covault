@@ -171,6 +171,7 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "the Review row shows two category buttons" / "picking one changed where that shop files" | `app/components/review/quickFileChoices.ts` → `handleChangeCaughtCategory` in `TransactionParsing.tsx`. A shop filed two ways offers both; a pick files that purchase only and never rewrites the shop's rules |
 | "the buttons on the purchase notification didn't show / filed the wrong thing" | `WidgetDeltaStore.quickFileFor` (which shops get buttons; the pair is worked out by `quickFileChoicesByShop` in `app/components/review/quickFileChoices.ts` and mirrored with the rules) → `native/android/QuickFileReceiver.java` (the tap is written down, never filed natively) → `app/lib/capture/notificationQuickFile.ts` (the app files it, finding the row by its notification id). See Invariants |
 | "I split a purchase and a total is wrong" / "the split didn't save" | `app/lib/transactions/splitPurchase.ts` (stored whole, drawn as two parts) → `normalizeTransactions` in `app/components/Dashboard/useNormalizedTransactions.ts` (where the parts are made) → `supabase/migrations/2026_12_split_purchases.sql` (the columns it needs). See Invariants |
+| "the receipt didn't attach / won't open" / "it suggested the wrong purchase for my receipt" | `app/lib/receipts/receiptStorage.ts` (the private bucket) → `app/lib/receipts/receiptParse.ts` (total, date, shop) → `app/lib/receipts/receiptMatch.ts` (the two suggestions) → `app/components/transactions/TransactionForm/TransactionForm.tsx` (the Receipt line and the camera). Reading happens on the phone in `native/android/CovaultReceiptPlugin.java`. See Invariants |
 | "it taught the same restaurant chain twice" / "I want one lesson to cover every branch" | `app/lib/vendors/chainVendorKeys.ts` — a short, hand-curated list of single-category chains get a `prefix` rule instead of a branch-specific `exact` one. See Invariants |
 | "the merchant name has a dot / a store number / a branch on it" | `stripVendorNoise` in `app/lib/capture/deviceTransactionParser.ts` — the display name IS the merchant's identity, so every stray spelling costs a rule. See Invariants |
 | "it should say Real Canadian Superstore" / "one chain shows up under several names" | `app/lib/vendors/chainNames.ts` — a short hand-kept list of chains renamed to their own name however the bank spells them; the branch is dropped unless it names a department (`departmentWords.ts`). The bank's spelling stays as an alias |
@@ -842,6 +843,24 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   still works on a database that has not run the migration. Splits teach no
   vendor rule and are refused on refunds, recurring entries and fuel holds.
   `splitPurchaseCountsInBoth.test.ts` and `splitPurchaseEditsWhole.test.tsx`
+  pin it.
+
+- **A receipt photo is uploaded before the row points at it, and removed
+  only after the row stops.** The photo lives in the private `receipts`
+  Storage bucket, under the owner's own folder, which is what the bucket's
+  rules and the `transactions_receipt_path_check` constraint key on; a linked
+  partner can read it only while purchases are shared. Saving uploads first
+  and refuses to save if the upload failed, so a purchase never shows a
+  paperclip that opens nothing. The old photo goes only once the edit or the
+  delete has landed, and before an account is deleted, because the database
+  cannot remove Storage files and nothing could reach them afterwards; that
+  deletion stops if the folder could not be cleared. `receipt_path` is
+  written only when an edit mentions it, like the split columns, and is never
+  copied onto a projected occurrence. Reading a receipt is on the phone (ML
+  Kit through Play services, applied from `native/android/dependencies.gradle`)
+  and returns nothing in a browser or before the model has downloaded; that
+  is an ordinary answer, and the receipt still attaches.
+  `receiptsStayWithTheirPurchase.test.ts` and `TransactionFormReceipt.test.tsx`
   pin it.
 
 - **A tap on a capture notification's button is written down on the phone

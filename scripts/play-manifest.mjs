@@ -95,6 +95,11 @@ export function queriesBlock(packages) {
     '    -->',
     '    <queries>',
     ...lines,
+    '        <!-- The camera app, for photographing a receipt. Without it the',
+    '             receipt button can only offer the photo picker. -->',
+    '        <intent>',
+    '            <action android:name="android.media.action.IMAGE_CAPTURE" />',
+    '        </intent>',
     '    </queries>',
   ].join('\n');
 }

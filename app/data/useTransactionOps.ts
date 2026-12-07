@@ -11,6 +11,7 @@ import { markReviewQueueStatus, upsertVendorMapEntry } from '../lib/capture/loca
 import { useToSupabaseTransaction, useFromSupabaseTransaction } from '../lib/api/transactionMappers';
 import { getSourceTransactionIdFromProjectedId } from '../lib/transactions/projectedTransactions';
 import { joinSplit, storedIdOf } from '../lib/transactions/splitPurchase';
+import { removeReceipts } from '../lib/receipts/receiptStorage';
 import { clearCaptureNotificationForRows } from '../lib/native/covaultNotification';
 import {
   applyRecurringDeletePlan,
@@ -94,6 +95,11 @@ export const buildPersistedUpdateTransaction = (
     // An edit that said nothing about a split keeps the one the row has; the
     // edit form says null when it takes one away.
     split: updatedTx.split !== undefined ? updatedTx.split : sourceTx.split,
+    // The same for the receipt — and never from an edit of a projected
+    // occurrence, which has no receipt of its own to give the series.
+    receipt_path: updatedTx.receipt_path !== undefined && !isProjectedEdit
+      ? updatedTx.receipt_path
+      : sourceTx.receipt_path,
   };
 };
 
@@ -342,6 +348,13 @@ export const useTransactionOps = ({
           }
           saved = true;
 
+          // The row no longer points at its old receipt (replaced, or taken
+          // off), so the photo can go. Only now: removed first, a failed save
+          // would leave a purchase pointing at nothing.
+          if (originalTx?.receipt_path && originalTx.receipt_path !== txToPersist.receipt_path) {
+            void removeReceipts([originalTx.receipt_path]);
+          }
+
           if (!isOperationScopeCurrent(accountScopeRef, scope, userId)) return false;
 
           markReviewQueueStatus(txToPersist.id, 'reviewed');
@@ -518,6 +531,8 @@ export const useTransactionOps = ({
           // every row that never carried the marker, which is most of them.
           if (!isOperationScopeCurrent(accountScopeRef, scope, userId)) return null;
           clearCaptureNotificationForRows(plan.remove);
+          // And their receipts, now that no row points at them.
+          void removeReceipts(plan.remove.map(t => t.receipt_path));
         }
 
         // Everything before the cut keeps its money but stops recurring.

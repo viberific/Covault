@@ -101,7 +101,7 @@ const TransactionItem: React.FC<TransactionItemProps> = ({
         //
         // Guarded by Test/Tests/Regressions/budgetExpandHotPath.test.ts.
         className="relative z-10 p-4 rounded-[2rem] border shadow-sm ring-1 ring-inset ring-white/10 dark:ring-white/[0.03] bg-white/90 dark:bg-slate-900/90 border-slate-200/40 dark:border-slate-700/40 cursor-pointer hover:bg-white/95 dark:hover:bg-slate-900/95 active:scale-[0.98] transition-[background-color,transform,scale] duration-200 w-full text-left"
-        aria-label={`Transaction: ${transaction.vendor}, ${Math.abs(txAmount).toFixed(2)} dollars on ${FULL_DATE_FMT.format(transactionDate)}${isSharedView ? `, ${isOtherUser ? `${ownerLabel}'s` : 'yours'}` : ''}`}
+        aria-label={`Transaction: ${transaction.vendor}, ${Math.abs(txAmount).toFixed(2)} dollars on ${FULL_DATE_FMT.format(transactionDate)}${transaction.receipt_path ? ', receipt attached' : ''}${isSharedView ? `, ${isOtherUser ? `${ownerLabel}'s` : 'yours'}` : ''}`}
       >
         <div className="flex items-center justify-between">
           {/* Whose purchase: the same round symbol as the header button, at the
@@ -137,6 +137,25 @@ const TransactionItem: React.FC<TransactionItemProps> = ({
               <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 tracking-tight">
                 {SHORT_DATE_FMT.format(transactionDate)}
               </span>
+
+              {/* A receipt is attached. Quiet on purpose: it is something to
+                  know, not something to act on from the list. */}
+              {transaction.receipt_path && (
+                <svg
+                  data-receipt-clip
+                  role="img"
+                  aria-label="Receipt attached"
+                  className="w-3 h-3 text-slate-400 dark:text-slate-500"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2.5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48" />
+                </svg>
+              )}
 
               {transaction.recurrence !== 'One-time' && (
                 <span className="text-[8px] font-bold text-slate-500 dark:text-slate-400 flex items-center tracking-wide bg-slate-100/50 dark:bg-slate-800/80 px-2 py-0.5 rounded-md">

@@ -149,6 +149,14 @@ export interface Transaction {
    * `joinSplit` in App/Lib/Transactions/splitPurchase.ts.
    */
   splitOf?: SplitPartOf;
+  /**
+   * Where the photo of this purchase's receipt is kept in Storage
+   * ("<user_id>/<file>.jpg"), or null when it has none. Undefined on a
+   * projected occurrence and on rows read before the column existed; an edit
+   * only writes the column when it says something about the receipt. See
+   * app/lib/receipts/receiptStorage.ts.
+   */
+  receipt_path?: string | null;
 
 }
 

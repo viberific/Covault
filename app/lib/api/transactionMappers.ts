@@ -155,6 +155,13 @@ export const toSupabaseTransaction = (
     row.split_amount = tx.split ? Number(tx.split.amount) : null;
   }
 
+  // The receipt, on the same terms as the split: only when the caller says
+  // something about it, so an ordinary edit never names a column a database
+  // without the receipts migration would refuse. Null takes a receipt off.
+  if (tx.receipt_path !== undefined) {
+    row.receipt_path = tx.receipt_path;
+  }
+
   return row;
 };
 
@@ -220,6 +227,11 @@ export const useFromSupabaseTransaction = () =>
       // time). Powers the "<>" page reviewer's "View original" expander.
       // Null for legacy rows and rows created manually via the form.
       raw_notification: row.raw_notification ?? null,
+      // Only present when the row has a receipt, so an edit that never
+      // touched it leaves the column alone (see toSupabaseTransaction).
+      ...(typeof row.receipt_path === 'string' && row.receipt_path !== ''
+        ? { receipt_path: row.receipt_path }
+        : {}),
       userName: row.user_name || '',
       created_at: row.created_at,
       // Read the source column if the migration has been applied. Falls

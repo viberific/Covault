@@ -245,6 +245,10 @@ export function generateProjectedTransactions(
       // subscription silently free. Only written when there is something to
       // undo, so every other occurrence keeps exactly the shape it had.
       ...(candidate.source.refunded ? { refunded: false } : {}),
+      // Nor does a receipt: it is the photo of one charge. An occurrence that
+      // carried it would show a paperclip on every future month, and an edit
+      // of that occurrence would write it back to the series' first row.
+      receipt_path: undefined,
       budget_id: getTransactionBudgetId(candidate.source) ?? null,
       id: `projected-${candidate.source.id}-${candidate.date}`,
       date: candidate.date,

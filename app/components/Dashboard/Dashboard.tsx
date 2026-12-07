@@ -378,6 +378,12 @@ const Dashboard: React.FC<Props> = ({
     () => transactionsForView(normalizedTransactions, myUserId, 'me'),
     [normalizedTransactions, myUserId],
   );
+  // A receipt photographed from Manual Entry and matched to a purchase
+  // already on the books: an ordinary edit that only sets the receipt.
+  const attachReceipt = useCallback(
+    async (tx: Transaction) => (await onUpdateTransaction(tx)) !== false,
+    [onUpdateTransaction],
+  );
   const canChooseView = !!state.user?.partnerId && !state.partnerSummary;
   // Opens on Us, and goes back to it whenever the app is left and returned to.
   const [chosenView, setChosenView] = useHouseholdViewChoice();
@@ -1156,6 +1162,8 @@ const Dashboard: React.FC<Props> = ({
             userName={state.user?.name || ''}
             isSharedAccount={!state.user?.budgetingSolo}
             vendorHistory={vendorHistory}
+            receiptCandidates={myTransactions}
+            onAttachReceipt={attachReceipt}
           />
         )}
       </>
@@ -1428,6 +1436,8 @@ const Dashboard: React.FC<Props> = ({
           userName={state.user?.name || ''}
           isSharedAccount={!state.user?.budgetingSolo}
           vendorHistory={vendorHistory}
+          receiptCandidates={myTransactions}
+          onAttachReceipt={attachReceipt}
           // During the walkthrough the form arrives filled in: the vault grid
           // and the confirm button are disabled until there is an amount and
           // a vendor, and four controls cannot be explained with three of

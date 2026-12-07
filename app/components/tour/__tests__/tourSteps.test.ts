@@ -30,7 +30,7 @@ const TOUR_SURFACE_FILES = [
   '../../Dashboard/Dashboard.tsx',
   '../../Dashboard/DashboardBudgetSectionsList/BudgetSection/BudgetSection.tsx',
   '../../review/TransactionParsing/TransactionParsing.tsx',
-  '../../transactions/TransactionForm.tsx',
+  '../../transactions/TransactionForm/TransactionForm.tsx',
   '../../Dashboard/DashboardBalanceSection.tsx',
   '../../Dashboard/DashboardBudgetSectionsList/DashboardBudgetSectionsList.tsx',
   '../../common/DashboardBottomBar.tsx',
