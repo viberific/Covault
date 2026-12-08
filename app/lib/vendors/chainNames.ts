@@ -22,6 +22,12 @@ import { hasDepartmentWord, nameWords } from './departmentWords';
 interface ChainSpellings {
   name: string;
   spellings: string[][];
+  /**
+   * Optional: the first word must also look like this, as the bank wrote it.
+   * For a name whose letters alone are not enough: "A&W" compares as "aw",
+   * and so would an unrelated "AW Auto". The ampersand is what makes it A&W.
+   */
+  firstToken?: RegExp;
 }
 
 const CHAINS: readonly ChainSpellings[] = [
@@ -39,6 +45,15 @@ const CHAINS: readonly ChainSpellings[] = [
       ['rcss'],
     ],
   },
+  {
+    // Every location arrives under its own name ("A&W NORTH HILL",
+    // "A&W RESTAURANT CROWFOOT"), so each one was a separate merchant with its
+    // own rule, and a new location always went to Review. One name means one
+    // rule for all of them.
+    name: 'A&W',
+    spellings: [['aw']],
+    firstToken: /^a&w$/i,
+  },
 ];
 
 /**
@@ -52,6 +67,10 @@ export function canonicalChainName(display: string): string {
   const words = tokens.map((token) => nameWords(token).join(''));
 
   for (const chain of CHAINS) {
+    if (chain.firstToken) {
+      const first = tokens.find((_, i) => words[i]);
+      if (!first || !chain.firstToken.test(first)) continue;
+    }
     for (const spelling of chain.spellings) {
       let at = 0;
       let matched = 0;

@@ -121,7 +121,7 @@ describe('the ring outlines the step, not whatever box happens to be there', () 
     // tiles' bounding box and read as an accident rather than as an outline
     // on the step being asked for.
     expect(form).toContain(
-      "className={`space-y-3 rounded-3xl ${attention('vault')} ${nudge('vault')}`}",
+      "className={`space-y-2.5 rounded-3xl ${attention('vault')} ${nudge('vault')}`}",
     );
   });
 });

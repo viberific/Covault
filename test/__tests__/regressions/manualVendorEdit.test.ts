@@ -16,8 +16,8 @@ describe('cleanVendorInput', () => {
   );
 
   it('is what formatVendorName would have destroyed', () => {
-    expect(formatVendorName('A&W')).toBe('A&w');
-    expect(cleanVendorInput('A&W')).toBe('A&W');
+    expect(formatVendorName('IKEA')).toBe('Ikea');
+    expect(cleanVendorInput('IKEA')).toBe('IKEA');
   });
 
   it('still trims and collapses whitespace', () => {
@@ -31,7 +31,16 @@ describe('cleanVendorInput', () => {
 
   it('detects a capitalization-only rename as a change', () => {
     // The comparison that decides whether to write a vendor override.
-    expect(cleanVendorInput('A&W') !== cleanVendorInput('A&w')).toBe(true);
-    expect(formatVendorName('A&W') !== formatVendorName('A&w')).toBe(false);
+    expect(cleanVendorInput('IKEA') !== cleanVendorInput('Ikea')).toBe(true);
+    expect(formatVendorName('IKEA') !== formatVendorName('Ikea')).toBe(false);
   });
+});
+
+describe('formatVendorName on a bank’s capitals', () => {
+  it.each([['A&W NORTH HILL', 'A&W North Hill'], ['H&M', 'H&M'], ['AT&T', 'AT&T'], ['SMITH&SONS', 'Smith&sons']])(
+    'reads %s as %s',
+    (raw, expected) => {
+      expect(formatVendorName(raw)).toBe(expected);
+    },
+  );
 });

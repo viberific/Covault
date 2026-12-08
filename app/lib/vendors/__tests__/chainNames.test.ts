@@ -21,4 +21,17 @@ describe('canonicalChainName', () => {
     expect(canonicalChainName('Atlantic Superstore')).toBe('Atlantic Superstore');
     expect(canonicalChainName('Real Supermarket')).toBe('Real Supermarket');
   });
+
+  it.each([
+    ['A&W North Hill', 'A&W'],
+    ['A&W Restaurant Crowfoot', 'A&W'],
+    ['A&W', 'A&W'],
+  ])('calls every A&W location %s by the chain name', (display, expected) => {
+    expect(canonicalChainName(display)).toBe(expected);
+  });
+
+  it('needs the ampersand to call something A&W', () => {
+    expect(canonicalChainName('Aw Auto Repair')).toBe('Aw Auto Repair');
+    expect(canonicalChainName('AW Shucks Oyster Bar')).toBe('AW Shucks Oyster Bar');
+  });
 });

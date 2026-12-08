@@ -23,7 +23,7 @@ const ReceiptField: React.FC<ReceiptFieldProps> = ({ hasReceipt, url, preparing,
   const inputRef = useRef<HTMLInputElement>(null);
   if (readOnly && !hasReceipt) return null;
 
-  const rowClass = 'relative w-full min-h-12 flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-800 cursor-pointer active:scale-[0.98] transition-all dialog-transition';
+  const rowClass = 'relative min-w-0 flex-1 min-h-12 flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-800 cursor-pointer active:scale-[0.98] transition-all dialog-transition';
   const label = <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide ml-1">Receipt</span>;
 
   return (
@@ -32,7 +32,7 @@ const ReceiptField: React.FC<ReceiptFieldProps> = ({ hasReceipt, url, preparing,
         <button type="button" onClick={onView} className={rowClass} aria-label="View receipt">
           {label}
           <span className="flex items-center gap-2">
-            <span className="text-sm font-bold text-slate-600 dark:text-slate-100">View</span>
+            <span className="text-[11px] font-bold tracking-wide text-slate-600 dark:text-slate-100">View</span>
             {url ? (
               <img src={url} alt="" className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700" />
             ) : (
@@ -51,7 +51,7 @@ const ReceiptField: React.FC<ReceiptFieldProps> = ({ hasReceipt, url, preparing,
         >
           {label}
           <span className="flex items-center gap-2">
-            <span className="text-sm font-bold text-slate-600 dark:text-slate-100">{preparing ? 'Preparing…' : 'Add'}</span>
+            <span className="text-[11px] font-bold tracking-wide text-slate-600 dark:text-slate-100">{preparing ? 'Preparing…' : 'Add'}</span>
             <svg aria-hidden="true" className="w-4 h-4 text-slate-600 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48" />
               </svg>
@@ -62,6 +62,9 @@ const ReceiptField: React.FC<ReceiptFieldProps> = ({ hasReceipt, url, preparing,
         ref={inputRef}
         type="file"
         accept="image/*"
+        // Opens the phone's camera straight away: a receipt is photographed
+        // at the till, not picked from the gallery.
+        capture="environment"
         data-testid="receipt-photo-input"
         className="hidden"
         tabIndex={-1}
