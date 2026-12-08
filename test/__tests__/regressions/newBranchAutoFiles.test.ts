@@ -154,3 +154,27 @@ describe('Real Canadian Superstore under any of its spellings', () => {
     expect(inserts.transactions?.[0]).toMatchObject({ vendor: 'Real Canadian Superstore' });
   });
 });
+
+describe('A&W at a location the household has not filed before', () => {
+  it('files itself under the one A&W rule, named A&W', async () => {
+    tableResults.overrides = {
+      data: [rule('A&W', 'aw', 'Leisure')],
+      error: null,
+    };
+
+    const result = await processNotificationWithAI(
+      'user-1',
+      {
+        rawNotification: 'BMO: Purchase of $12.89 at A&W NORTH HILL',
+        bankAppId: 'com.bmo.mobile',
+        bankName: 'BMO',
+        notificationTimestamp: Date.now(),
+        autoAcceptKnownVendors: true,
+      },
+      [...CATEGORIES, { id: 'cat-leisure', name: 'Leisure' }],
+    );
+
+    expect(result.autoAccepted).toBe(true);
+    expect(inserts.transactions?.[0]).toMatchObject({ vendor: 'A&W', caught_cleared: true });
+  });
+});

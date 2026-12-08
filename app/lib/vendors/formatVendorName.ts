@@ -1,13 +1,24 @@
 /**
+ * Initials joined by an ampersand: A&W, H&M, AT&T, P&G. Each side is one or
+ * two letters, so a name like "Smith&Sons" is still title-cased normally.
+ */
+const AMPERSAND_INITIALS = /^[a-z]{1,2}&[a-z]{1,2}$/i;
+
+/**
  * Format a vendor name to Title Case (first letter uppercase, rest lowercase).
  * E.g., "AMAZON" → "Amazon", "amazon" → "Amazon", "mCdOnAlDs" → "Mcdonalds"
+ *
+ * Initials joined by "&" stay capitals. Title-casing them read as a typo:
+ * the bank's "A&W NORTH HILL" arrived as "A&w North Hill".
  */
 export function formatVendorName(name: string): string {
   if (!name || !name.trim()) return name.trim();
   return name
     .trim()
     .split(/\s+/)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .map((word) => AMPERSAND_INITIALS.test(word)
+      ? word.toUpperCase()
+      : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
     .join(' ');
 }
 

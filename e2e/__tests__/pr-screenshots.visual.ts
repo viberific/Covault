@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -127,6 +127,16 @@ for (const { theme, htmlClass, captureMore } of [
 const appDirectory = resolve(process.env.COVAULT_SCREENSHOT_APP_DIR ?? process.cwd());
 const capturedAppHas = (sourceFile: string) =>
   appDirectory === resolve(process.cwd()) || existsSync(join(appDirectory, sourceFile));
+const capturedAppSource = (sourceFile: string) => {
+  const path = join(appDirectory, sourceFile);
+  return existsSync(path) ? readFileSync(path, 'utf8') : '';
+};
+
+// Older forms turn splitting on with a Split button; newer ones split on the
+// second vault tap. The base run of a PR may be either, so the taps follow
+// the app being captured.
+const SPLIT_TAPS = capturedAppSource('app/components/transactions/TransactionForm/TransactionForm.tsx')
+  .includes('Select a second vault to split') ? ['Leisure'] : ['Split', 'Leisure'];
 
 // Both states arrive with split purchases (SplitSlider.tsx).
 if (capturedAppHas('app/components/common/SplitSlider.tsx')) {
@@ -174,8 +184,7 @@ if (capturedAppHas('app/components/common/SplitSlider.tsx')) {
       await form.getByLabel('Amount', { exact: true }).fill('67.50');
       await form.getByRole('combobox', { name: 'Vendor' }).fill('Superstore');
       await form.getByRole('button', { name: 'Groceries', exact: true }).click();
-      await form.getByRole('button', { name: 'Split', exact: true }).click();
-      await form.getByRole('button', { name: 'Leisure', exact: true }).click();
+      for (const name of SPLIT_TAPS) await form.getByRole('button', { name, exact: true }).click();
       const slider = form.getByRole('slider', { name: 'Split between Groceries and Leisure' });
       await expect(slider).toBeVisible();
       await slider.scrollIntoViewIfNeeded();

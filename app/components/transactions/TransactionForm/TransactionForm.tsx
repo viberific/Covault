@@ -168,8 +168,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   const [receiptMatches, setReceiptMatches] = useState<{ reading: ReceiptReading; matches: Transaction[] } | null>(null);
   const [attachingId, setAttachingId] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
-  const scanInputRef = useRef<HTMLInputElement>(null);
-  // The camera in the header: a new entry only, and not during the walkthrough.
+  // A receipt photographed for a NEW entry is also read, to fill the form or
+  // find the purchase it belongs to. Not during the walkthrough.
   const canScan = !initialTransaction && !initialValues;
   const amountInputRef = useRef<HTMLInputElement>(null);
   const vendorInputRef = useRef<HTMLInputElement>(null);
@@ -192,7 +192,7 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
     setReceiptNote(null);
   };
 
-  /** A photo chosen from the Receipt line, or taken from the header camera. */
+  /** A photo taken from the Receipt line. On a new entry it is read too. */
   const handleReceiptPhoto = async (file: File, scan: boolean) => {
     setReceiptError(null);
     setReceiptNote(null);
@@ -307,12 +307,13 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
 
   // ── Splitting one purchase between two vaults ──
   //
-  // Off until asked for, so a tap on another vault still means "move it
-  // there", exactly as it always has. With Split on, a second tap adds a
-  // second vault and the slider appears; a tap on a third replaces the
-  // second. See App/Lib/Transactions/splitPurchase.ts for what is stored.
+  // There is no Split switch. With one vault picked, tapping a second one
+  // splits the purchase and the slider appears; a tap on a third replaces the
+  // second. To MOVE a purchase, tap its vault to clear it, then tap the new
+  // one. Where a split is not allowed (refund, recurring, $1 or less), a tap
+  // on another vault moves it, as before. See
+  // App/Lib/Transactions/splitPurchase.ts for what is stored.
   const initialSplit = initialTransaction?.split ?? null;
-  const [splitMode, setSplitMode] = useState(initialSplit !== null);
   const [secondId, setSecondId] = useState<string | null>(initialSplit?.budget_id ?? null);
   const [splitFirst, setSplitFirst] = useState<number>(() =>
     initialTransaction && initialSplit
@@ -335,8 +336,11 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
       setSecondId(null);
       return;
     }
-    if (!selectedId) {
+    // A first vault that is no longer on offer (deleted, say) counts as none,
+    // so the tap picks this one instead of splitting with a missing vault.
+    if (!selectedId || !vaults.some(v => v.id === selectedId)) {
       setSelectedId(id);
+      setSecondId(null);
       return;
     }
     if (!secondId) setSplitFirst(evenFirstShare(enteredAmount ?? 0) ?? 0);
@@ -380,7 +384,8 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   const enteredAmount = parseManualAmount(amountStr);
   const splitAllowed = !isRefund && enteredAmount !== null
     && canSplitTransaction({ amount: enteredAmount, recurrence });
-  const splitActive = splitMode && splitAllowed;
+  // No Split button: with one vault picked, tapping a second one splits.
+  const splitActive = splitAllowed;
   const splitPair = splitActive && selectedId && secondId && selectedId !== secondId
     ? [vaults.find(b => b.id === selectedId), vaults.find(b => b.id === secondId)] as const
     : null;
@@ -523,6 +528,9 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
   const vendorUnlocked = hasAmount;
   const vaultUnlocked = hasAmount && hasVendor;
 
+  // Four tiles a row, five once there are more than eight: two rows either way.
+  const tileWidth = vaults.length > 8 ? 'w-[calc((100%-1.5rem)/5)]' : 'w-[calc((100%-1.125rem)/4)]';
+
   /** Greyed and inert, with the tap still answered by the caller's onClick. */
   const LOCKED = 'opacity-40 pointer-events-none';
 
@@ -567,47 +575,15 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {canScan && (
-              <button
-                type="button"
-                onClick={() => scanInputRef.current?.click()}
-                disabled={preparingReceipt}
-                aria-busy={preparingReceipt}
-                aria-label={preparingReceipt ? 'Reading receipt' : 'Photograph a receipt'}
-                className={`p-2.5 bg-slate-100 dark:bg-slate-800 rounded-full transition-transform duration-200 active:scale-[0.97] ${preparingReceipt ? 'motion-safe:animate-pulse' : ''}`}
-              >
-                <svg aria-hidden="true" className="w-6 h-6 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 8.5A2.5 2.5 0 015.5 6h1.6l1.4-2h7l1.4 2h1.6A2.5 2.5 0 0121 8.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z" />
-                  <circle cx="12" cy="13" r="3.5" />
-                </svg>
-              </button>
-            )}
             <CloseButton onClick={handleClose} />
           </div>
-          {canScan && (
-            <input
-              ref={scanInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              data-testid="receipt-camera-input"
-              className="hidden"
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) void handleReceiptPhoto(file, true);
-              }}
-            />
-          )}
         </div>
 
         <form onSubmit={handleSubmit} aria-label={initialTransaction ? 'Edit entry' : 'Manual entry'} className="flex min-h-0 flex-1 flex-col gap-4">
-          <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 no-scrollbar">
+          <div className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 no-scrollbar">
             <div className="space-y-3">
-              <div id="tutorial-amount-field" data-tour="form-amount" className={`flex flex-col items-center justify-center py-5 bg-slate-50/50 dark:bg-slate-800/20 rounded-3xl border border-slate-100/50 dark:border-slate-800/30 ${attention('amount')} ${nudge('amount')}`}>
-                <label htmlFor="transaction-amount" className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-400">Amount</label>
+              <div id="tutorial-amount-field" data-tour="form-amount" className={`flex flex-col items-center justify-center py-4 bg-slate-50/50 dark:bg-slate-800/20 rounded-3xl border border-slate-100/50 dark:border-slate-800/30 ${attention('amount')} ${nudge('amount')}`}>
+                <label htmlFor="transaction-amount" className="mb-1 text-xs font-semibold text-slate-600 dark:text-slate-400">Amount</label>
                 <div className="flex w-full min-w-0 items-center justify-center gap-1 px-4">
                   <span className={`text-xl font-black select-none ${isRefund ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>$</span>
                   <AmountInput
@@ -628,12 +604,12 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                   />
                 </div>
 
-                <p id="transaction-amount-help" aria-live="polite" className={`mt-2 px-4 text-center text-xs ${displayedAmountError ? 'text-rose-600 dark:text-rose-400' : 'text-slate-600 dark:text-slate-400'}`}>
+                <p id="transaction-amount-help" aria-live="polite" className={displayedAmountError ? 'mt-1 px-4 text-center text-xs text-rose-600 dark:text-rose-400' : 'sr-only'}>
                   {displayedAmountError ?? 'Use numbers and up to two decimal places.'}
                 </p>
 
                 {/* Expense / Refund toggle */}
-                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-full mt-3 w-48 mx-auto">
+                <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-full mt-2 w-48 mx-auto">
                   <button
                     type="button"
                     onClick={() => setIsRefund(false)}
@@ -755,7 +731,7 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 broken. */}
             <div
               onClick={vaultUnlocked ? undefined : refuse}
-              className={`space-y-3 rounded-3xl ${attention('vault')} ${nudge('vault')}`}
+              className={`space-y-2.5 rounded-3xl ${attention('vault')} ${nudge('vault')}`}
             >
               <div className="flex items-center justify-between px-2">
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide">
@@ -765,26 +741,10 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                   <span className="text-[10px] font-medium text-slate-600 dark:text-slate-400 tracking-wide">
                     {hasAmount ? 'Name the vendor first' : 'Enter the amount first'}
                   </span>
-                ) : splitAllowed && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (splitMode) setSecondId(null);
-                      setSplitMode(on => !on);
-                    }}
-                    aria-pressed={splitMode}
-                    className={`min-h-9 px-3.5 text-[11px] font-semibold tracking-wide rounded-full border transition-all dialog-transition active:scale-[0.97] ${
-                      splitMode
-                        ? 'border-emerald-500/50 bg-emerald-50/60 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'
-                        : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    {splitMode ? (secondId ? 'Split' : 'Pick a second vault') : 'Split'}
-                  </button>
-                )}
+                ) : null}
               </div>
 
-              {/* Equal thirds, whatever the count.
+              {/* Four across, whatever the count.
                   //
                   // This was two hand-cut rows — the first three categories, then
                   // every one after that in a single row — with each tile sized
@@ -794,13 +754,17 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                   // not line up. Past seven the extra tiles were squeezed onto one
                   // line — the user with ten categories (the app ships ten, three
                   // of them off by default) got three big squares above a row of
-                  // seven slivers pressed against the card's edges. A grid gives
-                  // every tile the same footprint and wraps the last row on its
-                  // own; three across keeps the names under the icons legible. */}
+                  // seven slivers pressed against the card's edges. Every tile now
+                  // has the same quarter-width footprint and the rows wrap on their
+                  // own; a short last row is centred rather than left-aligned, so
+                  // any count sits evenly on the card. Four across (was three) so
+                  // the form fits one phone screen with the split area showing; the
+                  // names still fit at 11px. Past eight it goes five across, so
+                  // nine or ten still take two rows and the form does not scroll. */}
               <div
                 id="tutorial-budget-grid"
                 data-tour="form-budget"
-                className={`grid grid-cols-3 gap-1.5 transition-opacity dialog-transition ${
+                className={`flex flex-wrap justify-center gap-1.5 transition-opacity dialog-transition ${
                   vaultUnlocked ? 'opacity-100' : LOCKED
                 }`}
               >
@@ -817,7 +781,7 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                       aria-pressed={isSelected}
                       data-vault-choice
                       className={`
-                        relative flex items-center justify-center min-h-16 p-3 rounded-2xl transition-all dialog-transition border w-full active:scale-[0.97]
+                        relative flex items-center justify-center min-h-[3.25rem] px-1 py-2 rounded-2xl transition-all dialog-transition border ${tileWidth} active:scale-[0.97]
                         ${isSelected
                           ? 'border-emerald-500/50 bg-emerald-50/60 dark:bg-emerald-900/20 shadow-lg shadow-emerald-500/10'
                           : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -844,18 +808,61 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 })}
               </div>
 
-              {isSplit && splitPair && splitPair[0] && splitPair[1] && enteredAmount !== null && (
-                <div className="animate-in fade-in dialog-motion rounded-3xl border border-slate-100 bg-slate-50/50 p-4 dark:border-slate-800/30 dark:bg-slate-800/20">
-                  <SplitSlider
-                    total={enteredAmount}
-                    first={{ name: splitPair[0].name, color: getBudgetColor(splitPair[0].name), icon: getBudgetIcon(splitPair[0].name) }}
-                    second={{ name: splitPair[1].name, color: getBudgetColor(splitPair[1].name), icon: getBudgetIcon(splitPair[1].name) }}
-                    value={splitFirst}
-                    onChange={setSplitFirst}
-                    disabled={isSaving}
-                  />
-                </div>
-              )}
+              {/* The split area is always here, greyed, with its own Split
+                  button sitting on it. It keeps the same height in every state,
+                  so turning a split on or off never pushes the form around. */}
+              <div className="relative rounded-3xl border border-slate-100 bg-slate-50/50 px-4 py-2.5 dark:border-slate-800/30 dark:bg-slate-800/20">
+                {isSplit && splitPair && splitPair[0] && splitPair[1] && enteredAmount !== null ? (
+                  <div className="animate-in fade-in dialog-motion">
+                    <SplitSlider
+                      total={enteredAmount}
+                      first={{ name: splitPair[0].name, color: getBudgetColor(splitPair[0].name), icon: getBudgetIcon(splitPair[0].name) }}
+                      second={{ name: splitPair[1].name, color: getBudgetColor(splitPair[1].name), icon: getBudgetIcon(splitPair[1].name) }}
+                      value={splitFirst}
+                      onChange={setSplitFirst}
+                      disabled={isSaving}
+                    />
+                  </div>
+                ) : (
+                  <div aria-hidden="true" className="space-y-2.5 opacity-40 transition-opacity dialog-transition">
+                    <div className="flex items-end justify-between gap-3 px-1">
+                      {([selectedId && splitActive ? vaults.find(v => v.id === selectedId)?.name ?? 'First vault' : 'First vault', 'Second vault'] as const).map((name, i) => (
+                        <div key={i} className={`flex min-w-0 flex-col ${i ? 'items-end' : 'items-start'}`}>
+                          <span className="text-[11px] font-semibold tracking-wide text-slate-600 dark:text-slate-400">{name}</span>
+                          <span className="text-xl font-black tracking-tighter text-slate-400 dark:text-slate-500">$—</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="relative h-11">
+                      <div className="absolute inset-y-1.5 inset-x-0 rounded-full bg-slate-200 shadow-inner dark:bg-slate-700" />
+                      <div className="absolute top-1/2 left-1/2 h-9 w-9 -translate-x-1/2 -translate-y-1/2 rounded-full border border-slate-200 bg-white shadow-lg dark:border-slate-600 dark:bg-slate-100" />
+                    </div>
+                  </div>
+                )}
+
+                {/* The greyed area says how to split: pick a second vault.
+                    Once there is a split, a small Cancel split sits between the two
+                    amounts, centred in the space above the slider. */}
+                {!isSplit ? (
+                  <div className="absolute inset-0 flex items-center justify-center px-4">
+                    <span role="status" className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold tracking-wide text-slate-600 shadow-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      {isRefund ? 'Refunds can’t be split'
+                        : recurrence !== Recurrence.ONE_TIME ? 'Recurring entries can’t be split'
+                        : enteredAmount !== null && !splitAllowed ? 'Amounts of $1 or less can’t be split'
+                        : selectedId ? 'Select a second vault to split' : 'Select two vaults to split'}
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSecondId(null)}
+                    aria-label="Cancel split"
+                    className="absolute left-1/2 top-[2.0625rem] -translate-x-1/2 -translate-y-1/2 min-h-7 px-3 text-[11px] font-semibold tracking-wide rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm active:scale-[0.97] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    Cancel split
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Date and recurrence are deliberately NOT gated, unlike everything
@@ -865,24 +872,22 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 and One-time — so there is nothing to insist on. Locking them
                 would be the form being strict for its own sake. */}
             <div className="space-y-3">
+              <div className="flex gap-2">
               {/* Styled date picker */}
               <button
                 type="button"
                 onClick={() => setShowCalendar(true)}
                 aria-describedby={dateError ? 'transaction-date-error' : undefined}
-                className="relative w-full min-h-12 flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-800 cursor-pointer active:scale-[0.98] transition-all dialog-transition"
+                className="relative min-w-0 flex-1 min-h-12 flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-800 cursor-pointer active:scale-[0.98] transition-all dialog-transition"
               >
                 <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide ml-1">Date</span>
                 <div className="flex items-center space-x-2">
-                  <span className="text-sm font-bold text-slate-600 dark:text-slate-100">{formattedDate}</span>
+                  <span className="text-[11px] font-bold tracking-wide text-slate-600 dark:text-slate-100">{formattedDate}</span>
                   <svg className="w-4 h-4 text-slate-600 dark:text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="3" y="4" width="18" height="18" rx="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" />
                   </svg>
                 </div>
               </button>
-              {dateError && (
-                <p id="transaction-date-error" role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{dateError}</p>
-              )}
 
               {!isProjectedEntry && (
                 <ReceiptField
@@ -890,9 +895,13 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                   url={receipt.url}
                   preparing={preparingReceipt}
                   readOnly={!ownsEntry}
-                  onPick={(file) => void handleReceiptPhoto(file, false)}
+                  onPick={(file) => void handleReceiptPhoto(file, canScan)}
                   onView={() => setShowReceipt(true)}
                 />
+              )}
+              </div>
+              {dateError && (
+                <p id="transaction-date-error" role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{dateError}</p>
               )}
               {receiptError && (
                 <p role="alert" className="px-2 text-xs text-rose-600 dark:text-rose-400">{receiptError}</p>
@@ -901,8 +910,7 @@ const TransactionForm: React.FC<TransactionFormProps> = ({
                 <p role="status" className="px-2 text-xs text-slate-500 dark:text-slate-400">{receiptNote}</p>
               )}
 
-              <div data-tour="form-recurrence" className="space-y-3">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tracking-wide px-2 text-center block">Recurrence</span>
+              <div data-tour="form-recurrence" role="group" aria-label="Recurrence" className="space-y-3">
                 <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl">
                   {Object.values(Recurrence).map(r => (
                     <button

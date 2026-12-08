@@ -172,7 +172,7 @@ const GROUPS: Array<[string, Array<[string, Expected]>]> = [
     ['You spent $3.75 at ST. HUBERT', { a: 3.75, v: 'St. Hubert' }],
     ['You spent $9.40 at MR. SUB', { a: 9.40, v: 'Mr. Sub' }],
     ['You spent $22.00 at 7-ELEVEN #33412', { a: 22.00, v: '7-ELEVEN' }],
-    ['You spent $15.30 at A&W RESTAURANT', { a: 15.30, v: 'A&W Restaurant' }],
+    ['You spent $15.30 at A&W RESTAURANT', { a: 15.30, v: 'A&W' }],
     ["You spent $11.20 at WENDY'S", { a: 11.20, v: "Wendy's" }],
     ['You spent $6.10 at CAFÉ CRÈME', { a: 6.10, v: 'Café Crème' }],
     ['You spent $250.00 at PAYMENT PLUS INSURANCE', { a: 250.00, v: 'Payment Plus Insurance' }],

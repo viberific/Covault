@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * A receipt in the edit sheet, and the camera on Manual Entry.
+ * A receipt in the edit sheet, and one photographed for a new entry.
  *
  * Storage, the photo resize and the phone's text reader stand in here; what
  * is checked is what the person sees and what the sheet saves.
@@ -39,8 +39,7 @@ vi.mock('../../../lib/receipts/receiptReader', () => ({
 
 const budgets: BudgetCategory[] = [{ id: 'groceries', name: 'Groceries', totalLimit: 500 }];
 const photo = () => new File(['x'], 'receipt.png', { type: 'image/png' });
-const pickerIn = (camera: boolean) =>
-  screen.getByTestId(camera ? 'receipt-camera-input' : 'receipt-photo-input') as HTMLInputElement;
+const picker = () => screen.getByTestId('receipt-photo-input') as HTMLInputElement;
 
 function stored(day: string, extra: Partial<Transaction> = {}): Transaction {
   return {
@@ -75,7 +74,7 @@ describe('the Receipt line', () => {
       <TransactionForm onClose={vi.fn()} onSave={onSave} budgets={budgets} userId="u1" userName="Alex" initialTransaction={stored('2026-12-05')} />,
     );
 
-    await user.upload(pickerIn(false), photo());
+    await user.upload(picker(), photo());
     expect(await screen.findByRole('button', { name: 'View receipt' })).toBeInTheDocument();
     expect(storage.uploads).toEqual([]);
 
@@ -93,7 +92,7 @@ describe('the Receipt line', () => {
       <TransactionForm onClose={vi.fn()} onSave={onSave} budgets={budgets} userId="u1" userName="Alex" initialTransaction={stored('2026-12-05')} />,
     );
 
-    await user.upload(pickerIn(false), photo());
+    await user.upload(picker(), photo());
     await screen.findByRole('button', { name: 'View receipt' });
     await user.click(screen.getByRole('button', { name: 'Update Transaction' }));
 
@@ -133,7 +132,15 @@ describe('the Receipt line', () => {
   });
 });
 
-describe('the camera on Manual Entry', () => {
+describe('a receipt photographed for a new entry', () => {
+  it('opens the camera from the Receipt line, with no second camera in the header', () => {
+    renderWithProviders(<TransactionForm onClose={vi.fn()} onSave={vi.fn()} budgets={budgets} userId="u1" userName="Alex" />);
+
+    expect(screen.getByRole('button', { name: 'Add a receipt' })).toBeInTheDocument();
+    expect(picker()).toHaveAttribute('capture', 'environment');
+    expect(screen.queryByRole('button', { name: 'Photograph a receipt' })).toBeNull();
+  });
+
   it('offers the likely purchase and attaches the receipt to it', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
@@ -147,7 +154,7 @@ describe('the camera on Manual Entry', () => {
         receiptCandidates={[stored(day)]} onAttachReceipt={onAttachReceipt} />,
     );
 
-    await user.upload(pickerIn(true), photo());
+    await user.upload(picker(), photo());
     expect(await screen.findByRole('dialog', { name: 'Which purchase is this?' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Superstore/ }));
 
@@ -164,7 +171,7 @@ describe('the camera on Manual Entry', () => {
         receiptCandidates={[]} onAttachReceipt={vi.fn()} />,
     );
 
-    await user.upload(pickerIn(true), photo());
+    await user.upload(picker(), photo());
 
     await waitFor(() => expect(screen.getByLabelText('Amount')).toHaveValue('31.50'));
     expect(screen.getByLabelText('Vendor')).toHaveValue('Kinton Ramen');
@@ -177,7 +184,7 @@ describe('the camera on Manual Entry', () => {
       <TransactionForm onClose={vi.fn()} onSave={vi.fn()} budgets={budgets} userId="u1" userName="Alex" />,
     );
 
-    await user.upload(pickerIn(true), photo());
+    await user.upload(picker(), photo());
 
     expect(await screen.findByText('Receipt attached. It couldn’t be read, so fill in the purchase yourself.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'View receipt' })).toBeInTheDocument();
