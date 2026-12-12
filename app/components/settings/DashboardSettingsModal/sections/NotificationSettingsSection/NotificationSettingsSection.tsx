@@ -435,7 +435,7 @@ const NotificationSettingsSection: React.FC<NotificationSettingsSectionProps> = 
             <div className="flex-1 mr-3">
               <SectionHeader
                 title="Hide bank alerts after capture"
-                subtitle="Show one Covault notification instead of two."
+                subtitle="Show one Covault notification instead of two, and clear bank alerts that aren't purchases."
               />
             </div>
             <ToggleSwitch
@@ -495,7 +495,7 @@ const NotificationSettingsSection: React.FC<NotificationSettingsSectionProps> = 
                         </span>
                         <span
                           className={`flex-shrink-0 font-semibold ${
-                            entry.outcome === 'hidden'
+                            captureOutcomeLabel(entry.outcome) === 'Hidden'
                               ? 'text-emerald-700 dark:text-emerald-400'
                               : 'text-amber-800 dark:text-amber-300'
                           }`}

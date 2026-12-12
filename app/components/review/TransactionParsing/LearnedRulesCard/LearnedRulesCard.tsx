@@ -11,6 +11,11 @@ import { toVendorKey } from '../../../../lib/capture/deviceTransactionParser';
 import { formatCurrency } from '../../../../lib/money/formatCurrency';
 import { parseLocalDate } from '../../../../lib/time/dateUtils';
 import { findStaleOtherRules, findChainMergeGroups, StaleOtherGroup, ChainMergeGroup } from '../../../../lib/vendors/ruleCleanup';
+import {
+  readKeptAttentionItems,
+  keepAttentionItem,
+  isAttentionItemKept,
+} from '../../../../lib/vendors/ruleAttentionDismissals';
 import { BudgetCategory, Toast, Transaction } from '../../../../types';
 import {
   searchTerms,
@@ -119,6 +124,15 @@ function describeSkipRuleDeletion(rule: NotificationRule): string {
  */
 const MIN_RULES_FOR_SEARCH = 8;
 
+/** The rule rows a Needs attention item is about, which is what Keep remembers. */
+function staleGroupRuleIds(group: StaleOtherGroup): string[] {
+  return group.staleRules.map((rule) => rule.id);
+}
+
+function chainGroupRuleIds(group: ChainMergeGroup): string[] {
+  return [...(group.canonical ? [group.canonical.id] : []), ...group.branches.map((rule) => rule.id)];
+}
+
 interface LearnedRulesCardProps {
   vendorOverrides: VendorOverride[];
   /** Skip-pattern rules, owned by TransactionParsing. Passed in rather than
@@ -202,6 +216,9 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
   const [retypingId, setRetypingId] = useState<string | null>(null);
   const [removingStaleKey, setRemovingStaleKey] = useState<string | null>(null);
   const [combiningChainKey, setCombiningChainKey] = useState<string | null>(null);
+  // Needs attention items the user chose to leave as they are. See
+  // app/lib/vendors/ruleAttentionDismissals.ts.
+  const [keptAttention, setKeptAttention] = useState<Set<string>>(() => readKeptAttentionItems());
 
   // Group vendor overrides into learned rules by (proper_name, category_id)
   const learnedRules = useMemo((): LearnedRule[] => {
@@ -283,12 +300,33 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
   // Both checks mirror a rule the capture pipeline already applies elsewhere
   // (see app/lib/vendors/ruleCleanup.ts) — surfacing them changes nothing about what gets
   // categorised, it only offers to remove the leftover row.
-  const staleOtherGroups = useMemo(() => findStaleOtherRules(vendorOverrides), [vendorOverrides]);
+  const staleOtherGroups = useMemo(
+    () =>
+      findStaleOtherRules(vendorOverrides).filter(
+        (group) => !isAttentionItemKept(keptAttention, staleGroupRuleIds(group)),
+      ),
+    [vendorOverrides, keptAttention],
+  );
   // Never offered without a handler to carry it out — a Combine button that
   // quietly does nothing is worse than no button.
   const chainMergeGroups = useMemo(
-    () => (onCombineChainRules ? findChainMergeGroups(vendorOverrides) : []),
-    [vendorOverrides, onCombineChainRules],
+    () =>
+      (onCombineChainRules ? findChainMergeGroups(vendorOverrides) : []).filter(
+        (group) => !isAttentionItemKept(keptAttention, chainGroupRuleIds(group)),
+      ),
+    [vendorOverrides, onCombineChainRules, keptAttention],
+  );
+  // One per shop shown, which is what the reader counts. This used to add up
+  // the rule ROWS behind each shop, so one Dollarama entry with two old rows
+  // under it was headed "2" with a single item beneath.
+  const attentionCount = staleOtherGroups.length + chainMergeGroups.length;
+
+  const handleKeepAttentionItem = useCallback(
+    (ruleIds: string[], properName: string) => {
+      setKeptAttention(keepAttentionItem(ruleIds));
+      onToast?.({ message: `Left the ${properName} rules as they are`, tone: 'info' });
+    },
+    [onToast],
   );
 
   const handleRemoveStaleGroup = useCallback(
@@ -519,8 +557,11 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                 <span className="text-[11px] font-bold tracking-wide uppercase text-slate-400 dark:text-slate-500">
                   Needs attention
                 </span>
-                <span className="text-[11px] font-extrabold bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full">
-                  {staleOtherGroups.reduce((n, g) => n + g.staleRules.length, 0) + chainMergeGroups.length}
+                <span
+                  aria-label={`${attentionCount} ${attentionCount === 1 ? 'item needs' : 'items need'} attention`}
+                  className="text-[11px] font-extrabold bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full"
+                >
+                  {attentionCount}
                 </span>
               </div>
 
@@ -531,9 +572,9 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                       No longer doing anything ({staleOtherGroups.length})
                     </p>
                     <p className="text-[10.5px] text-rose-600/70 dark:text-rose-400/60 mt-0.5">
-                      A branch was once filed as Other while the rest of that vendor already agrees on a
-                      real category — this row hasn't mattered since. Removing it does not change how
-                      anything has ever been filed.
+                      An old rule says Other, but this shop's other rules agree on a real category and
+                      those are the ones Covault uses. Remove tidies the old rule away; Keep leaves it
+                      and stops showing it here. Neither changes how anything is filed.
                     </p>
                   </div>
                   <div className="px-2 pb-2 space-y-1">
@@ -552,10 +593,20 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                               <span className="line-through text-slate-400 dark:text-slate-600">Other</span>
                               <span className="text-slate-300 dark:text-slate-600">&middot;</span>
                               <span className="font-bold text-slate-500 dark:text-slate-400">
-                                real answer: {group.realCategoryName}
+                                files as {group.realCategoryName}
                               </span>
                             </div>
                           </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleKeepAttentionItem(staleGroupRuleIds(group), group.properName)}
+                            disabled={isRemoving}
+                            aria-label={`Keep the Other rule for ${group.properName} and stop showing it here`}
+                            className="shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 active:scale-95 transition-all disabled:opacity-50"
+                          >
+                            Keep
+                          </button>
                           <button
                             type="button"
                             onClick={() => setPendingConfirm({
@@ -570,6 +621,7 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                           >
                             {isRemoving ? 'Removing…' : 'Remove'}
                           </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -606,6 +658,16 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                               {rowCount} rules, all {group.categoryName}
                             </div>
                           </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleKeepAttentionItem(chainGroupRuleIds(group), group.properName)}
+                            disabled={isCombining}
+                            aria-label={`Keep the ${group.properName} rules separate and stop showing them here`}
+                            className="shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 active:scale-95 transition-all disabled:opacity-50"
+                          >
+                            Keep
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleCombineChainGroup(group)}
@@ -615,6 +677,7 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                           >
                             {isCombining ? 'Combining…' : 'Combine'}
                           </button>
+                          </div>
                         </div>
                       );
                     })}

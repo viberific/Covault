@@ -141,6 +141,15 @@ function alreadyAlerted(stored: string | null, level: BudgetAlertLevel): boolean
  * once more if it then goes over. Both used to share a single flag, so the
  * warning at 80% was the last thing the user ever heard that month — however
  * far over the budget then went.
+ *
+ * Every alert is written down BEFORE it is sent. The dashboard runs this check
+ * each time the month's purchases change, and when a capture lands those
+ * change several times within a second (the insert, the refetch, the
+ * realtime echo). Each run used to read the flag, wait on the notification
+ * permission and the schedule call, and only then write the flag, so every run
+ * that started inside that wait read "not sent yet" too. One budget crossing
+ * 85% arrived as about five identical alerts. Claiming the flag in the same
+ * synchronous step as reading it means only the first run can send.
  */
 export async function checkAndTriggerAppNotifications({
   userId,
@@ -184,10 +193,11 @@ export async function checkAndTriggerAppNotifications({
           const body = level === 'over'
             ? `${budget.name} is over its limit ($${spent.toFixed(0)} of $${limit.toFixed(0)}).`
             : `${budget.name} is at ${Math.round(ratio * 100)}% of its limit ($${spent.toFixed(0)} of $${limit.toFixed(0)}).`;
-          await sendNotification(title, body);
+          // Claim it first; see the note above on overlapping checks.
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(key, level);
           }
+          await sendNotification(title, body);
         }
       }
     }
@@ -200,13 +210,13 @@ export async function checkAndTriggerAppNotifications({
       const alreadySent =
         typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1';
       if (!alreadySent) {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(key, '1');
+        }
         await sendNotification(
           'Balance alert',
           `Your remaining balance (-$${Math.abs(remainingMoney).toFixed(0)}) has gone negative.`,
         );
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(key, '1');
-        }
       }
     }
   } catch (e) {

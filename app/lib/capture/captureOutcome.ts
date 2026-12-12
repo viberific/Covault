@@ -11,6 +11,7 @@ import { getBankingApps } from './bankingApps';
  */
 export type CaptureOutcomeCode =
   | 'hidden'
+  | 'hidden_not_purchase'
   | 'blocked'
   | 'not_saved'
   | 'toggle_off'
@@ -27,6 +28,7 @@ export type CaptureOutcomeCode =
 
 const OUTCOME_CODES: ReadonlySet<CaptureOutcomeCode> = new Set([
   'hidden',
+  'hidden_not_purchase',
   'blocked',
   'not_saved',
   'toggle_off',
@@ -108,6 +110,7 @@ export function parseCaptureOutcomes(raw: unknown): CaptureOutcome[] {
 export function isCaptureProblem(outcome: CaptureOutcomeCode): boolean {
   return (
     outcome !== 'hidden' &&
+    outcome !== 'hidden_not_purchase' &&
     outcome !== 'toggle_off' &&
     outcome !== 'no_amount' &&
     outcome !== 'user_ignored' &&
@@ -125,6 +128,8 @@ export function describeCaptureOutcome(outcome: CaptureOutcomeCode): string {
   switch (outcome) {
     case 'hidden':
       return 'Hidden after capture';
+    case 'hidden_not_purchase':
+      return 'Hidden — not a purchase, so there was nothing to add';
     case 'blocked':
       return "Kept — Android is blocking Covault's own notification";
     case 'not_saved':
@@ -161,7 +166,7 @@ export function describeCaptureOutcome(outcome: CaptureOutcomeCode): string {
  * not the explanation — the explanation is the headline above it.
  */
 export function captureOutcomeLabel(outcome: CaptureOutcomeCode): string {
-  return outcome === 'hidden' ? 'Hidden' : 'Kept';
+  return outcome === 'hidden' || outcome === 'hidden_not_purchase' ? 'Hidden' : 'Kept';
 }
 
 /**

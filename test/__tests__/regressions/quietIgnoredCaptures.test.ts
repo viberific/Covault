@@ -193,11 +193,11 @@ describe('the native listener', () => {
     expect(notifyLine).toBeLessThan(sendLine);
   });
 
-  it('will not dismiss a bank alert it never replaced', () => {
-    // Nothing was posted in its place, so removing the bank's own alert would
-    // leave the user with no record of it at all.
+  it('hands a bank alert it never replaced to the not-a-purchase path', () => {
+    // Nothing was posted in its place. It is cleared only with bank alerts set
+    // to hidden, and kept otherwise; see nonPurchaseBankAlertsHidden.test.ts.
     expect(LISTENER_JAVA).toMatch(
-      /if \(ignoredByUser\) \{\s*\n\s*recordOutcome\(securedKey, app, amount, OUTCOME_USER_IGNORED\);\s*\n\s*return;/,
+      /if \(ignoredByUser\) \{\s*\n\s*hideNotAPurchase\(sbn, securedKey, app, amount, OUTCOME_USER_IGNORED, result\);\s*\n\s*return;/,
     );
   });
 
@@ -251,12 +251,14 @@ describe('withdrawing a capture notification', () => {
     await expect(cancelCaptureNotification(1)).resolves.toBeUndefined();
   });
 
-  it('is only triggered by "not an expense", never by a duplicate', () => {
+  it('is only triggered by "not an expense", never by a duplicate of a purchase', () => {
     // A duplicate is a re-broadcast of a purchase that WAS captured, and the
     // notification still standing is that purchase's. Cancelling on a
-    // duplicate would erase the notice for a real capture.
+    // duplicate would erase the notice for a real capture. The one duplicate
+    // that does take it down is a repeat of an alert already turned down;
+    // see repeatNonPurchaseNoticeCleared.test.ts.
     expect(LISTENER_HOOK).toMatch(
-      /if \(result\.skipReason === 'not_transaction'\) \{\s*\n\s*void cancelCaptureNotification\(event\.capture_notification_id\);/,
+      /if \(result\.skipReason === 'not_transaction' \|\| result\.alreadyRejected === true\) \{\s*\n\s*void cancelCaptureNotification\(event\.capture_notification_id\);/,
     );
   });
 });

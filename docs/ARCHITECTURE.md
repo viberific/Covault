@@ -97,6 +97,13 @@ the notification is clearable, and Covault has *replaced* it — the queue write
 committed and Covault's own notification is actually visible. Any failure leaves
 the bank's notification alone.
 
+An alert the listener judges is not a purchase (money coming in, a declined
+charge, a hold, a statement or balance notice, a promo, or one the user told
+Covault to ignore) has nothing posted in its place. With the toggle on it is
+cleared too, once its queue write has committed (`hideNotAPurchase`); with the
+toggle off it stays. A known recurring charge is a real purchase and always
+stays, and an alert with no amount never reaches either path.
+
 "Replaced" is remembered across passes (`secured_notifications`, written with
 `commit()`), not inferred from whether this pass was a live post or a rescan.
 A notification the listener first meets during a scan — the service was

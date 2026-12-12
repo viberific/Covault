@@ -127,7 +127,7 @@ const FAQ_ITEMS: FAQItem[] = [
   },
   {
     question: "Can Covault hide my bank's own notification?",
-    answer: "Yes. Turn on 'Hide bank alerts after capture' under the Bank Notification Listener. Covault only clears a bank alert once it has saved the purchase and posted its own notification in its place, so it can never take away the only notice of a charge. The recent-alerts list in that section says what happened to each one and why any were kept."
+    answer: "Yes. Turn on 'Hide bank alerts after capture' under the Bank Notification Listener. Covault only clears a bank alert once it has saved the purchase and posted its own notification in its place, so it can never take away the only notice of a charge. With it on, Covault also clears bank alerts that aren't purchases, such as a payment received, a declined charge or a hold. The recent-alerts list in that section says what happened to each one and why any were kept."
   },
   {
     question: "My bank isn't being captured.",

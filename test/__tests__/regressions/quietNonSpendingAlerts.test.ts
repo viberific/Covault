@@ -309,10 +309,9 @@ describe('a quiet capture is still a capture', () => {
     expect(record, 'recordDelta should sit inside the quiet gate').toBeGreaterThan(guard);
   });
 
-  it('leaves the bank its own alert, having posted nothing in its place', () => {
-    // Tray suppression may only remove an alert Covault has replaced. Nothing
-    // was posted here, and a failed payment is something the user may have to
-    // act on — so the bank's own alert is the only notice they get.
+  it('records each verdict, having posted nothing in its place', () => {
+    // Nothing was posted here. The bank's alert is cleared only when the user
+    // has bank alerts set to hidden; see nonPurchaseBankAlertsHidden.test.ts.
     const body = LISTENER_JAVA.slice(
       LISTENER_JAVA.indexOf('private void maybeHideBankNotification('),
     );

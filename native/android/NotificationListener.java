@@ -1531,58 +1531,47 @@ public class NotificationListener extends NotificationListenerService {
             recordOutcome(securedKey, app, null, OUTCOME_NO_AMOUNT);
             return;
         }
-        // Gate 2 by another name — nothing was posted in this alert's place, so
-        // there is nothing to dismiss it in favour of. Reported separately
-        // because it is the user's own instruction rather than a fault.
+        // Nothing was posted in this alert's place for any of the verdicts
+        // below. Each is still reported separately so the settings screen can
+        // say which it was, and all but the recurring one are alerts that are
+        // not purchases: with hiding switched on those are cleared too, and
+        // with it off they stay. See hideNotAPurchase.
+        //
+        // The user told Covault to ignore alerts like this one.
         if (ignoredByUser) {
-            recordOutcome(securedKey, app, amount, OUTCOME_USER_IGNORED);
+            hideNotAPurchase(sbn, securedKey, app, amount, OUTCOME_USER_IGNORED, result);
             return;
         }
-        // Same shape of reason, different cause: nothing was posted because
-        // Covault already had this charge on the books, so there is again
-        // nothing to dismiss the bank's alert in favour of. Told apart from the
-        // line above so the settings screen can explain which it was.
+        // A real charge Covault already had on the books as a recurring one.
+        // It is a purchase, so it is not cleared as one that is not; the bank
+        // keeps its alert.
         if (knownRecurring) {
             recordOutcome(securedKey, app, amount, OUTCOME_KNOWN_RECURRING);
             return;
         }
-        // And again: this one read as a price alert or a promo rather than a
-        // purchase, so nothing was posted in its place. The bank's own alert
-        // stays, which is right — Covault has no replacement to offer for
-        // something it does not believe is a purchase.
+        // A price alert or a promo rather than a purchase.
         if (notAPurchase) {
-            recordOutcome(securedKey, app, amount, OUTCOME_NOT_A_PURCHASE);
+            hideNotAPurchase(sbn, securedKey, app, amount, OUTCOME_NOT_A_PURCHASE, result);
             return;
         }
-        // And again: this one reads as money arriving rather than leaving.
-        // Covault posted nothing, because it records expenses only — so the
-        // bank's own alert is the only notice the user will get that they have
-        // been paid, and removing it would be taking away the one thing that
-        // said so.
+        // Money arriving rather than leaving. Covault records expenses only.
         if (moneyComingIn) {
-            recordOutcome(securedKey, app, amount, OUTCOME_INCOME);
+            hideNotAPurchase(sbn, securedKey, app, amount, OUTCOME_INCOME, result);
             return;
         }
-        // And again: the bank is reporting a charge that did not go through.
-        // Covault posted nothing, so there is nothing to dismiss its alert in
-        // favour of — and that alert is the user's only notice that a payment
-        // of theirs failed, which is something they may well have to act on.
+        // A charge that did not go through, so nothing was spent.
         if (chargeDidNotHappen) {
-            recordOutcome(securedKey, app, amount, OUTCOME_FAILED_CHARGE);
+            hideNotAPurchase(sbn, securedKey, app, amount, OUTCOME_FAILED_CHARGE, result);
             return;
         }
-        // And again: a balance, a statement, a payment due. Nothing was spent,
-        // so nothing was posted, so the bank keeps its alert.
+        // A balance, a statement, a payment due. Nothing was spent.
         if (nothingSpent) {
-            recordOutcome(securedKey, app, amount, OUTCOME_NOT_SPENDING);
+            hideNotAPurchase(sbn, securedKey, app, amount, OUTCOME_NOT_SPENDING, result);
             return;
         }
-        // And again: money held rather than spent. Covault posted nothing, and
-        // the bank's alert is the user's only notice that a hold was placed —
-        // which for a hotel or a car rental is a figure they may want to see
-        // sitting against their card.
+        // Money held rather than spent.
         if (onlyHeld) {
-            recordOutcome(securedKey, app, amount, OUTCOME_ONLY_HELD);
+            hideNotAPurchase(sbn, securedKey, app, amount, OUTCOME_ONLY_HELD, result);
             return;
         }
         if (!replaced) {                      // (2)
@@ -1608,11 +1597,62 @@ public class NotificationListener extends NotificationListenerService {
             }
             cancelNotification(key);
             Log.i(TAG, "Asked to dismiss bank notification after capture: " + app);
-            verifyDismissal(key, securedKey, app, amount);
+            verifyDismissal(key, securedKey, app, amount, OUTCOME_HIDDEN);
         } catch (Exception e) {
             // A failure here is harmless: the bank's notification simply stays.
             Log.w(TAG, "Could not dismiss bank notification", e);
             recordOutcome(securedKey, app, amount, OUTCOME_CANCEL_IGNORED);
+        }
+    }
+
+    /**
+     * Clear a bank alert that is not a purchase, when the user has asked for
+     * bank alerts to be hidden.
+     *
+     * These used to be left in the shade on the reasoning that Covault posts
+     * nothing in their place, so the bank's alert is the only notice of them.
+     * Brian, Dec 2026, asked otherwise: Covault "knows it and doesn't add them
+     * (great!) but those notifications ... still show in my notifications
+     * area (bad)", and to "hide them if they're not transactions". So with the
+     * hide setting on, a payment received, a declined charge, a hold, a
+     * statement or balance notice, a price alert or promo, and an alert the
+     * user told Covault to ignore are cleared too.
+     *
+     * Two things are kept from the purchase path. Nothing is cleared unless the
+     * alert was durably queued, which is the copy the app's capture list reads,
+     * so it can still be looked at there. And nothing is cleared with the
+     * setting off, which is how a household that wants these alerts keeps
+     * them. A subscription already on the books is not handled here: it is a
+     * real charge, and Covault posts its own "seen" notice for it.
+     *
+     * Alerts with no amount at all (a sign-in warning, a one-time code) never
+     * reach this: they stop at the no-amount gate above, and clearing a
+     * security alert was never the intent.
+     */
+    private void hideNotAPurchase(
+        StatusBarNotification sbn,
+        String securedKey,
+        String app,
+        Double amount,
+        String keptOutcome,
+        CaptureResult result
+    ) {
+        if (!isHideBankNotificationsEnabled() || !result.queued) {
+            recordOutcome(securedKey, app, amount, keptOutcome);
+            return;
+        }
+        try {
+            String key = sbn.getKey();
+            if (!sbn.isClearable() || key == null) {
+                recordOutcome(securedKey, app, amount, keptOutcome);
+                return;
+            }
+            cancelNotification(key);
+            Log.i(TAG, "Asked to dismiss a bank alert that is not a purchase: " + app + " (" + keptOutcome + ")");
+            verifyDismissal(key, securedKey, app, amount, OUTCOME_HIDDEN_NOT_A_PURCHASE);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not dismiss a bank alert that is not a purchase", e);
+            recordOutcome(securedKey, app, amount, keptOutcome);
         }
     }
 
@@ -1631,10 +1671,10 @@ public class NotificationListener extends NotificationListenerService {
      * at that point the phone is refusing rather than racing and no amount of
      * retrying will change it.
      */
-    private void verifyDismissal(String key, String securedKey, String app, Double amount) {
+    private void verifyDismissal(String key, String securedKey, String app, Double amount, String hiddenOutcome) {
         dismissHandler.postDelayed(() -> {
             if (!isStillPosted(key)) {
-                recordOutcome(securedKey, app, amount, OUTCOME_HIDDEN);
+                recordOutcome(securedKey, app, amount, hiddenOutcome);
                 return;
             }
             Log.i(TAG, "Bank notification survived the first dismissal, retrying: " + app);
@@ -1650,7 +1690,7 @@ public class NotificationListener extends NotificationListenerService {
                 if (!gone) {
                     Log.w(TAG, "Bank notification still in the tray after two dismissals: " + app);
                 }
-                recordOutcome(securedKey, app, amount, gone ? OUTCOME_HIDDEN : OUTCOME_CANCEL_IGNORED);
+                recordOutcome(securedKey, app, amount, gone ? hiddenOutcome : OUTCOME_CANCEL_IGNORED);
             }, DISMISS_VERIFY_DELAY_MS);
         }, DISMISS_VERIFY_DELAY_MS);
     }
@@ -2021,6 +2061,11 @@ public class NotificationListener extends NotificationListenerService {
     static final String OUTCOME_FAILED_CHARGE = "failed_charge";
     static final String OUTCOME_NOT_SPENDING = "not_spending";
     static final String OUTCOME_ONLY_HELD = "only_held";
+    /**
+     * Not a purchase, and cleared because the user has bank alerts hidden. See
+     * hideNotAPurchase.
+     */
+    static final String OUTCOME_HIDDEN_NOT_A_PURCHASE = "hidden_not_purchase";
 
     private static final long DISMISS_VERIFY_DELAY_MS = 700L;
     private final android.os.Handler dismissHandler =
