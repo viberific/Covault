@@ -182,9 +182,9 @@ describe('a quiet capture is still a capture', () => {
     expect(LISTENER_JAVA).toContain('ignoredByUser || knownRecurring || notAPurchase');
   });
 
-  it('leaves the bank its own alert, having posted nothing in its place', () => {
-    // Tray suppression may only remove an alert Covault has replaced. Nothing
-    // was posted here, so nothing may be dismissed.
+  it('records it as not a purchase, having posted nothing in its place', () => {
+    // Nothing was posted here. The bank's alert is cleared only when the user
+    // has bank alerts set to hidden; see nonPurchaseBankAlertsHidden.test.ts.
     const body = LISTENER_JAVA.slice(
       LISTENER_JAVA.indexOf('private void maybeHideBankNotification('),
     );

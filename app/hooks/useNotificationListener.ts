@@ -286,12 +286,16 @@ export const useNotificationListener = ({
                   // promise of a row that will never appear in Review — so it
                   // goes.
                   //
-                  // Only for 'not_transaction'. A duplicate is a re-broadcast
-                  // of a purchase that WAS captured, and its notification is
-                  // the one still standing for that purchase; cancelling on a
-                  // duplicate would silently erase the notice for a real
-                  // capture.
-                  if (result.skipReason === 'not_transaction') {
+                  // Only for 'not_transaction', or a repeat of an alert that
+                  // was already turned down. Any other duplicate is a
+                  // re-broadcast of a purchase that WAS captured, and its
+                  // notification is the one still standing for that
+                  // purchase; cancelling on it would silently erase the notice
+                  // for a real capture. A repeat of a rejection is the
+                  // opposite: the bank re-posted something that is not a
+                  // purchase, the listener announced it again, and nothing
+                  // was taking that second notice down.
+                  if (result.skipReason === 'not_transaction' || result.alreadyRejected === true) {
                     void cancelCaptureNotification(event.capture_notification_id);
                   }
                   return;

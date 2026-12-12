@@ -76,11 +76,11 @@ describe('the listener stays quiet about a hold', () => {
       /boolean captureQuietly = ignoredByUser \|\| knownRecurring \|\| notAPurchase \|\| moneyComingIn\s*\n\s*\|\| chargeDidNotHappen \|\| nothingSpent \|\| onlyHeld;/);
   });
 
-  it('leaves the bank its own alert, and says why', () => {
-    // Covault posted nothing, so there is nothing to dismiss it in favour of —
-    // and for a hotel hold the bank's alert is the user's only notice that a
-    // figure is sitting against their card.
-    expect(LISTENER).toMatch(/if \(onlyHeld\) \{\s*\n\s*recordOutcome\([^)]*OUTCOME_ONLY_HELD\);/);
+  it('treats a hold as not a purchase, and says why', () => {
+    // Covault posted nothing in its place. With bank alerts set to hidden it is
+    // cleared like any other alert that is not a purchase; with that off the
+    // bank keeps it. See nonPurchaseBankAlertsHidden.test.ts.
+    expect(LISTENER).toMatch(/if \(onlyHeld\) \{\s*\n\s*hideNotAPurchase\([^)]*OUTCOME_ONLY_HELD, result\);/);
   });
 });
 

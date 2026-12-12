@@ -166,13 +166,15 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
  * Value: timestamp when the key was added (for cache expiry)
  */
 const recentlyProcessedCache = new Map<string, number>();
+/** The keys in the cache above that were turned down. See notificationMarkers. */
+const recentlyRejectedKeys = new Set<string>();
 const notificationMarkers = createNotificationMarkers(recentlyProcessedCache, {
   isProcessed: isNotificationProcessed,
   markProcessed: markNotificationProcessed,
   isRejected: isNotificationRejected,
   markRejected: markNotificationRejected,
   addToReviewQueue,
-});
+}, recentlyRejectedKeys);
 
 /**
  * Set of notification keys that are CURRENTLY being processed.
@@ -326,6 +328,7 @@ function evictExpiredCacheEntries(): void {
   for (const [key, addedAt] of recentlyProcessedCache) {
     if (now - addedAt > DEDUP_CACHE_TTL_MS) {
       recentlyProcessedCache.delete(key);
+      recentlyRejectedKeys.delete(key);
     }
   }
 }
@@ -333,6 +336,7 @@ function evictExpiredCacheEntries(): void {
 /** Exposed for testing: clear the in-memory dedup cache */
 export function _clearDedupCacheForTesting(): void {
   recentlyProcessedCache.clear();
+  recentlyRejectedKeys.clear();
   inFlightPurchaseKeys.clear();
 }
 
@@ -675,6 +679,40 @@ async function fetchPartnerRules(userId: string): Promise<VendorRuleRow[]> {
   }
 }
 
+/**
+ * The household's own "file known shops without asking" setting, as saved.
+ *
+ * The caller used to be the only source: the capture hook passed along
+ * whatever its copy of the settings said at the moment it handed a purchase
+ * over. On a cold start that copy is still the built-in defaults — auto-filing
+ * off — for the first second or two, and that is exactly when the queue of
+ * purchases made with the app closed is drained. So the first purchase of the
+ * batch went to Review with "Needs a look" while the ones after it, handled a
+ * moment later once settings had loaded, filed themselves: one Save On Foods
+ * run held for review, a Cobs and a Petro-Canada filed, all three under rules
+ * the household had taught.
+ *
+ * Read fresh for every capture, alongside the other reads, so it costs no
+ * extra wait. Answers `undefined` when the database cannot say — a failed
+ * read, or a project without the column — and the caller's copy is used then,
+ * which is what the app did before. It never turns auto-filing ON for a
+ * household that has it off: the saved value is the one the user set.
+ */
+async function readAutoAcceptOptIn(userId: string): Promise<boolean | undefined> {
+  try {
+    const { data, error } = await supabase
+      .from('settings')
+      .select('auto_accept_known_vendors')
+      .eq('user_id', userId)
+      .limit(1);
+    if (error) return undefined;
+    const value = (data || [])[0]?.auto_accept_known_vendors;
+    return typeof value === 'boolean' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // ─── AI Processing Pipeline ─────────────────────────────────────
 
 export interface AIProcessingResult {
@@ -701,6 +739,19 @@ export interface AIProcessingResult {
   autoAccepted?: boolean;
   /** Reason for rejection if not a transaction or duplicate */
   rejectionReason?: string;
+  /**
+   * A repeat of an alert this phone already decided was not a purchase.
+   *
+   * Reported as a duplicate, because no new decision was made, but it is a
+   * duplicate of a REJECTION, and the listener has to know that. Android posts
+   * Covault's "captured" notice again every time the bank re-posts or updates
+   * its alert; on a duplicate of a real purchase that notice is the one still
+   * standing for it and must stay, but on a duplicate of a non-purchase it
+   * announces a row that will never exist. Without this the second copy of a
+   * "payment received" alert left a notice in the shade that nothing ever took
+   * down.
+   */
+  alreadyRejected?: boolean;
   /** Skip reason */
   skipReason?: 'duplicate_fingerprint' | 'duplicate_vendor_amount' | 'duplicate_manual' | 'duplicate_ai' | 'duplicate_recurring' | 'not_transaction' | 'extraction_failed' | 'needs_review' | 'not_bank_app';
   /**
@@ -896,6 +947,12 @@ async function processNotificationWithAIImpl(
       processed: false,
       isTransaction: false,
       skipReason: 'duplicate_fingerprint',
+      // The recent cache holds purchases and rejections alike; the stored
+      // markers say which this was. A capture wins if both are recorded, since
+      // a rejection can later be overturned by a rescan.
+      alreadyRejected:
+        notificationMarkers.wasRejected(inMemoryKey)
+        && !notificationMarkers.isCaptured(capturedKey, inMemoryKey),
       bankName: input.bankName,
     };
   }
@@ -996,6 +1053,7 @@ async function processNotificationWithAIImpl(
       processed: false,
       isTransaction: false,
       skipReason: 'duplicate_fingerprint',
+      alreadyRejected: true,
       bankName: input.bankName,
     };
   }
@@ -1120,6 +1178,10 @@ async function processNotificationWithAIImpl(
     log.warn('[AI pipeline] Could not read the vendor rules:', e);
     return { data: null } as { data: null };
   });
+
+  // Whether this household files known shops without review, read from the
+  // database rather than trusted from the caller. See readAutoAcceptOptIn.
+  const autoAcceptOptIn = readAutoAcceptOptIn(userId);
 
   // Already caches its own result and never rejects, so it needs no guard.
   const recurringCharges = fetchRecurringCharges(userId);
@@ -1867,9 +1929,12 @@ async function processNotificationWithAIImpl(
   // Auto-filing is one safety decision: only a confident user-authored rule may
   // bypass Review, and uncertain or unusual captures must remain visible.
   const foreignCurrency = parsed.foreignCurrency || null;
+  // The saved setting wins; the caller's copy is only the fallback for when
+  // the database could not say. See readAutoAcceptOptIn for why.
+  const savedOptIn = await autoAcceptOptIn;
   const autoAccepted = canAutoAcceptCapture({
     source: input.channel ?? 'bank',
-    optedIn: input.autoAcceptKnownVendors === true,
+    optedIn: savedOptIn ?? input.autoAcceptKnownVendors === true,
     hasFuelHold: !!fuelHold,
     hasUncertainExtraction: lowConfidenceExtraction,
     hasPossibleDuplicate: !!softDupMatch,
