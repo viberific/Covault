@@ -97,6 +97,31 @@ export function selectRecentlyAutoFiled(
 }
 
 /**
+ * Recent captures that are NOT waiting in Review: filed (by the user or
+ * automatically), cleared, or refunds. Whatever notice each one put in the
+ * shade has nothing left to ask for once the app is open.
+ *
+ * Bounded to the same window as the auto-filed list, so opening the app
+ * touches a week of captures rather than the whole history.
+ */
+export function selectSettledCaptures(
+  transactions: Transaction[],
+  todayIso: string,
+  windowDays: number = AUTO_FILED_WINDOW_DAYS,
+): Transaction[] {
+  const cutoff = shiftIsoDay(todayIso, -windowDays);
+  if (!cutoff) return [];
+  const waiting = new Set(selectAwaitingReview(transactions).map((tx) => String(tx.id)));
+  return transactions.filter(
+    (tx) =>
+      tx.label === 'Automatic' &&
+      !waiting.has(String(tx.id)) &&
+      typeof tx.date === 'string' &&
+      tx.date.slice(0, 10) >= cutoff,
+  );
+}
+
+/**
  * `iso` moved by `days`, as YYYY-MM-DD. Built from the date parts rather than
  * Date.parse so it cannot drift a day either way with the phone's timezone —
  * the same reason the rest of the app compares dates as strings.

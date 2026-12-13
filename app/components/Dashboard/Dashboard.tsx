@@ -59,6 +59,7 @@ import { checkAndTriggerAppNotifications } from '../../lib/native/appNotificatio
 import { supabase } from '../../lib/api/supabase';
 import { resolveBudgetIdFromRow } from '../../lib/api/transactionMappers';
 import { useNotificationRoute } from './useNotificationRoute';
+import { useClearSettledCaptureNotices } from './useClearSettledCaptureNotices';
 
 /**
  * What the walkthrough puts in the add form, so its four controls can be
@@ -378,6 +379,9 @@ const Dashboard: React.FC<Props> = ({
     () => transactionsForView(normalizedTransactions, myUserId, 'me'),
     [normalizedTransactions, myUserId],
   );
+  // Opening the app clears every capture notice except the ones for
+  // purchases still waiting in Review.
+  useClearSettledCaptureNotices(myTransactions, todayIso);
   // A receipt photographed from Manual Entry and matched to a purchase
   // already on the books: an ordinary edit that only sets the receipt.
   const attachReceipt = useCallback(

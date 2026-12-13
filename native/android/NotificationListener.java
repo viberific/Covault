@@ -2391,6 +2391,13 @@ public class NotificationListener extends NotificationListenerService {
      * categorisation and insert when it next runs.
      */
     private static final String CAPTURE_CHANNEL_ID = "covault_captures";
+
+    /**
+     * The line on a capture notice that asks nothing of the user: a charge
+     * already on the books as recurring. Shared with the sweep below, which
+     * recognises these by it.
+     */
+    static final String SEEN_TEXT = "Seen — already on your books, nothing needed";
     private static final long CAPTURE_NOTIFY_WINDOW_MS = 60_000L;
     private final java.util.Map<String, Long> recentCaptureNotifications = new java.util.HashMap<>();
 
@@ -2740,7 +2747,7 @@ public class NotificationListener extends NotificationListenerService {
                 new androidx.core.app.NotificationCompat.Builder(this, CAPTURE_CHANNEL_ID)
                     .setSmallIcon(smallIcon)
                     .setContentTitle(String.format(java.util.Locale.US, "$%.2f at %s", amount, merchant))
-                    .setContentText("Seen — already on your books, nothing needed")
+                    .setContentText(SEEN_TEXT)
                     .setAutoCancel(true)
                     // Silent on purpose: this confirms something the user
                     // already expected, not a reason to pull their phone out.
@@ -2795,6 +2802,47 @@ public class NotificationListener extends NotificationListenerService {
     }
 
     /**
+     * Take down every capture notice that is not asking for a review.
+     *
+     * Called when the app comes to the front. Two kinds of notice in the
+     * Captures channel are confirmations rather than requests: "Seen —
+     * already on your books" for a recurring charge, and "Filed as …" after a
+     * category button was tapped. Once the app is open they have nothing left
+     * to say, and none of them has a row the app could find them by, so they
+     * are recognised here by their own text. A "Captured — tap to review"
+     * notice is never touched: the app takes those down per purchase, once
+     * the purchase is no longer waiting.
+     *
+     * @return how many were taken down.
+     */
+    static int clearSettledCaptureNotifications(Context context) {
+        int cleared = 0;
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return 0;
+            for (android.service.notification.StatusBarNotification sbn : nm.getActiveNotifications()) {
+                android.app.Notification n = sbn.getNotification();
+                if (n == null) continue;
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+                        && !CAPTURE_CHANNEL_ID.equals(n.getChannelId())) continue;
+                CharSequence text = n.extras == null
+                    ? null
+                    : n.extras.getCharSequence(android.app.Notification.EXTRA_TEXT);
+                if (text == null) continue;
+                String line = text.toString();
+                if (SEEN_TEXT.equals(line) || line.startsWith(QuickFileReceiver.FILED_PREFIX)) {
+                    cancelCaptureNotification(context, sbn.getId());
+                    cleared++;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Could not clear settled capture notifications", e);
+        }
+        return cleared;
+    }
+
+    /**
      * Turn a posted "$X at Y — captured" notification into "Seen — already on
      * your books, nothing needed", in place.
      *
@@ -2830,7 +2878,7 @@ public class NotificationListener extends NotificationListenerService {
                 new androidx.core.app.NotificationCompat.Builder(context, CAPTURE_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_menu_info_details)
                     .setContentTitle(title)
-                    .setContentText("Seen — already on your books, nothing needed")
+                    .setContentText(SEEN_TEXT)
                     .setAutoCancel(true)
                     .setSilent(true)
                     .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW);

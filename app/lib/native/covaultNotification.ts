@@ -191,6 +191,14 @@ export interface CovaultNotificationPlugin {
   acknowledgeCaptureNotification(options: { id: number; amount?: number; vendor?: string }): Promise<void>;
 
   /**
+   * Take down every capture notice that asks for nothing ("Seen — already on
+   * your books", "Filed as …"). Leaves "Captured — tap to review" alone.
+   *
+   * Prefer the `clearSettledCaptureNotifications` helper below.
+   */
+  clearSettledCaptureNotifications(): Promise<{ cleared: number }>;
+
+  /**
    * Mirror the user's "not a transaction" rules into native storage so the
    * listener can stay silent about them with the app closed.
    *
@@ -424,6 +432,26 @@ export async function acknowledgeCaptureNotification(
     await plugin.acknowledgeCaptureNotification({ id, ...details });
   } catch (e) {
     log.debug('[covaultNotification] acknowledgeCaptureNotification unavailable:', e);
+  }
+}
+
+/**
+ * Take down the capture notices that ask nothing of the user — a recurring
+ * charge already on the books, a purchase filed from its notification button.
+ * Called when the app comes to the front: by then the user is in the app and
+ * the confirmation has done its job.
+ *
+ * Silent on web and on an APK built before the native method existed, where
+ * those notices simply stay until swiped, as they always have.
+ */
+export async function clearSettledCaptureNotifications(
+  plugin: CovaultNotificationPlugin | null = covaultNotification,
+): Promise<void> {
+  if (!plugin) return;
+  try {
+    await plugin.clearSettledCaptureNotifications();
+  } catch (e) {
+    log.debug('[covaultNotification] clearSettledCaptureNotifications unavailable:', e);
   }
 }
 

@@ -120,6 +120,9 @@ public class QuickFileReceiver extends BroadcastReceiver {
         }
     }
 
+    /** Start of the line on a notice for a purchase filed from its button. */
+    static final String FILED_PREFIX = "Filed as ";
+
     private static android.app.Notification filedNotification(
             Context context, int id, Double amount, String vendor, String category, String[] choices) {
         String merchant = vendor == null || vendor.isEmpty() ? "a purchase" : vendor;
@@ -145,7 +148,7 @@ public class QuickFileReceiver extends BroadcastReceiver {
             new androidx.core.app.NotificationCompat.Builder(context, "covault_captures")
                 .setSmallIcon(smallIcon)
                 .setContentTitle(title)
-                .setContentText("Filed as " + category)
+                .setContentText(FILED_PREFIX + category)
                 .setAutoCancel(true)
                 // The tap was the user's own; confirming it needs no sound.
                 .setSilent(true)

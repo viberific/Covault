@@ -558,6 +558,20 @@ public class CovaultNotificationPlugin extends Plugin {
     }
 
     /**
+     * Take down the capture notices that ask for nothing: "Seen — already on
+     * your books" and "Filed as …". Called by the app when it comes to the
+     * front. See NotificationListener.clearSettledCaptureNotifications.
+     */
+    @PluginMethod
+    public void clearSettledCaptureNotifications(PluginCall call) {
+        int cleared = NotificationListener.clearSettledCaptureNotifications(getContext());
+        Log.i(TAG, "clearSettledCaptureNotifications: " + cleared);
+        JSObject result = new JSObject();
+        result.put("cleared", cleared);
+        call.resolve(result);
+    }
+
+    /**
      * Turn a posted capture notification into "Seen — already on your books,
      * nothing needed", in place, rather than taking it down.
      *

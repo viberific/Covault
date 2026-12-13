@@ -8,7 +8,7 @@ import { covaultNotification, cancelCaptureNotification, acknowledgeCaptureNotif
 import type { TransactionDetectedEvent } from '../lib/native/covaultNotification';
 import { drainQueuedNotifications } from '../lib/capture/pendingCaptureQueue';
 import { processNotificationWithAI, buildInMemoryDedupKey } from '../lib/capture/notificationProcessor';
-import { sendPartnerActivityNotification, sendExpenseCapturedNotification } from '../lib/native/appNotifications';
+import { sendPartnerActivityNotification, sendExpenseCapturedNotification, wasCaptureSeen } from '../lib/native/appNotifications';
 import type { NotificationSettingsShape } from '../lib/native/appNotifications';
 import type { AIProcessingResult } from '../lib/capture/notificationProcessor';
 import { getBankingApps, isExcludedApp } from '../lib/capture/bankingApps';
@@ -373,8 +373,9 @@ export const useNotificationListener = ({
                   // happened to be open — so it stays, unless the purchase was
                   // filed without review and there is nothing left to choose.
                   const keepsButtons = (event.quick_file?.length ?? 0) >= 2 && result.autoAccepted !== true;
+                  const capturedId = result.transactionId;
                   if (!keepsButtons) void sendExpenseCapturedNotification(
-                    result.transactionId,
+                    capturedId,
                     result.vendor || 'Unknown',
                     result.amount || 0,
                     result.categoryName || null,
@@ -382,7 +383,10 @@ export const useNotificationListener = ({
                     result.autoAccepted === true,
                     result.fuelHold ?? null,
                   ).then((posted) => {
-                    if (posted && event.capture_notification_id) {
+                    // A purchase already seen in Review needs no notice at
+                    // all, so the listener's comes down too.
+                    const seen = wasCaptureSeen(capturedId);
+                    if ((posted || seen) && event.capture_notification_id) {
                       void cancelCaptureNotification(event.capture_notification_id);
                     }
                   });

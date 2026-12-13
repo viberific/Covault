@@ -30,6 +30,7 @@ import { isSettledChoiceForMixedShop } from '../quickFileChoices';
 import { withSplit } from '../../../lib/transactions/splitPurchase';
 import { formatCurrency } from '../../../lib/money/formatCurrency';
 import { dismissCaptureNotification } from '../../../lib/native/appNotifications';
+import { useClearSeenCaptureNotices } from '../useClearSeenCaptureNotices';
 import { reviewWriteFailureMessage } from '../../../lib/capture/reviewWriteFeedback';
 import CaptureHealthCard from './CaptureHealthCard';
 import { useCaptureHealth } from '../useCaptureHealth';
@@ -295,6 +296,11 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
     () => selectRecentlyAutoFiled(allTransactions, todayIso),
     [allTransactions, todayIso],
   );
+
+  // Everything this page shows has now been seen, so its notices leave the
+  // shade. Filing still takes a notice down too; this covers looking.
+  const shownCaptures = useMemo(() => [...aiTransactions, ...autoFiled], [aiTransactions, autoFiled]);
+  useClearSeenCaptureNotices(shownCaptures);
 
   // ── Notification rules hook (skip patterns the user has trained) ──
   const {
