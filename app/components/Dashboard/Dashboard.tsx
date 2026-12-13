@@ -77,6 +77,8 @@ import { collectRecurringCharges } from '../../lib/transactions/recurringSchedul
 import { useAIModelOnDevice } from './useAIModelOnDevice';
 import { SettingSaveQueue } from '../../lib/settings/settingSaveQueue';
 import { prefetchNotificationRules } from '../../lib/capture/queries/notificationRules';
+import { useAutoFiledWhileAway } from './useAutoFiledWhileAway';
+import AutoFiledWhileAwayModal from './AutoFiledWhileAwayModal';
 
 // Stable identity: a fresh `{ total: 0, contributors: [] }` every render would
 // defeat memo(BudgetSection) for the Leisure card on every keystroke elsewhere.
@@ -382,6 +384,15 @@ const Dashboard: React.FC<Props> = ({
   // Opening the app clears every capture notice except the ones for
   // purchases still waiting in Review.
   useClearSettledCaptureNotices(myTransactions, todayIso);
+  // "Auto filed while you were gone". The drawn rows, not the stored ones: a
+  // stored row names its category by a starter id the loaded categories do
+  // not use, and only the drawn copy has been matched to the vault's own.
+  const awayFiledReady = useCallback(
+    (rows: readonly Transaction[]) =>
+      rows.every((tx) => state.budgets.some((b) => b.id === tx.budget_id)),
+    [state.budgets],
+  );
+  const awayFiled = useAutoFiledWhileAway(myUserId, myTransactions, awayFiledReady);
   // A receipt photographed from Manual Entry and matched to a purchase
   // already on the books: an ordinary edit that only sets the receipt.
   const attachReceipt = useCallback(
@@ -1451,6 +1462,16 @@ const Dashboard: React.FC<Props> = ({
               ? { ...TOUR_EXAMPLE_ENTRY, budgetId: tourExampleBudgetId }
               : undefined
           }
+        />
+      )}
+
+      {/* Waits for the first-capture note, which explains the app's one
+          big idea and must not have something else stacked on top of it. */}
+      {!showFirstCapture && awayFiled.rows.length > 0 && (
+        <AutoFiledWhileAwayModal
+          rows={awayFiled.rows}
+          budgets={state.budgets}
+          onDismiss={awayFiled.dismiss}
         />
       )}
 

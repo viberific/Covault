@@ -173,15 +173,19 @@ public final class NativeCaptureTest {
 
     @Test
     public void incomeAndDeclinedChargeAreQueuedQuietlyWithoutWidgetSpending() throws Exception {
+        // With "Hide bank alerts after capture" on (set up above), an alert
+        // that is not a purchase is cleared from the tray once it is saved to
+        // the queue, exactly as a purchase is. It is still never announced and
+        // never reaches the widget's spending.
         post(401, "income", "31.21");
-        await("income processed", () -> hasOutcome(31.21, "income"));
+        await("income saved and cleared", () -> hasOutcome(31.21, "hidden_not_purchase"));
         post(402, "declined", "42.32");
-        await("decline processed", () -> hasOutcome(42.32, "failed_charge"));
+        await("decline saved and cleared", () -> hasOutcome(42.32, "hidden_not_purchase"));
         assertEquals("Only the posted income and decline belong in this queue: " + diskQueue(), 2, diskQueue().length());
         assertEquals(31.21, findCapture(diskQueue(), 31.21).getDouble("amount"), 0.000001);
         assertEquals(42.32, findCapture(diskQueue(), 42.32).getDouble("amount"), 0.000001);
-        assertTrue(bankHas(401));
-        assertTrue(bankHas(402));
+        assertFalse(bankHas(401));
+        assertFalse(bankHas(402));
         assertEquals(0, notifications.getActiveNotifications().length);
         assertEquals(0, new JSONArray(prefs.getString("widget_deltas", "[]")).length());
         assertWidget(40.00, 960.00, 0);

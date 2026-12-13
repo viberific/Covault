@@ -220,6 +220,9 @@ final class WidgetRenderer {
 
         String month = snapshot.optString("monthLabel", "");
         int pending = snapshot.optInt("pendingReview", 0);
+        // Purchases that filed themselves since the note was last seen. See
+        // WidgetDeltaStore's "N auto-filed" note for when it goes away.
+        int autoFiled = snapshot.optInt("autoFiledNote", 0);
 
         // ── Composition ──
         // The widget's design size is 4x2 cells, i.e. more than twice as wide
@@ -303,8 +306,13 @@ final class WidgetRenderer {
         // that is. On a wide widget that is inside the column, beside the
         // month and above the balance — not on a header row of its own, which
         // is a row of card the rest of the widget then has to do without.
+        //
+        // The "N auto-filed" note shares that line, to the left of the review
+        // pill when there is one. The review pill is drawn first and keeps its
+        // room: it is the one that stays, and the note is dropped outright
+        // rather than squeezed when the line is short.
         float monthRoom = legendWidth;
-        if (pending > 0) {
+        if (pending > 0 || autoFiled > 0) {
             float centreY;
             float pillRoom;
             // No month label to sit beside — a snapshot without one — and the
@@ -332,8 +340,18 @@ final class WidgetRenderer {
                 centreY = pad + headerSize + ((hm.ascent + hm.descent) / 2f);
                 pillRoom = (widthPx / 2f) - pad;
             }
-            float pillLeft = drawReviewPill(canvas, pending, widthPx, pad, centreY,
-                pillRoom, dp, p);
+            float right = widthPx - pad;
+            float pillLeft = right;
+            if (pending > 0) {
+                pillLeft = drawReviewPill(canvas, pending, right, centreY, pillRoom, dp, p);
+            }
+            if (autoFiled > 0) {
+                float gap = pending > 0 ? 6f * dp : 0f;
+                float noteRoom = pillRoom - (right - pillLeft) - gap;
+                float noteLeft = drawAutoFiledNote(canvas, autoFiled, pillLeft - gap,
+                    centreY, noteRoom, dp, p);
+                if (!Float.isNaN(noteLeft)) pillLeft = noteLeft;
+            }
             if (besideMonth) {
                 monthRoom = Math.max(0f, pillLeft - legendLeft - (8f * dp));
             }
@@ -1242,7 +1260,7 @@ final class WidgetRenderer {
      * row of its own, and the two have to be laid out against each other.
      */
     private static float drawReviewPill(
-        Canvas canvas, int pending, int widthPx, float pad,
+        Canvas canvas, int pending, float right,
         float centreY, float room, float dp, Palette p
     ) {
         boolean dark = p == DARK;
@@ -1276,7 +1294,6 @@ final class WidgetRenderer {
         Paint.FontMetrics lm = label.getFontMetrics();
         float textH = lm.descent - lm.ascent;
         float h = textH + (padY * 2);
-        float right = widthPx - pad;
         float left = right - textW - (padX * 2);
         float top = centreY - (h / 2f);
 
@@ -1289,6 +1306,52 @@ final class WidgetRenderer {
         // moves with how much the column has to say — so a target pinned to
         // the top right in the layout file would miss it.
         LAST_REVIEW_HIT = new RectF(box);
+        return left;
+    }
+
+    /** Emerald, the app's colour for a purchase already filed (emerald-100 / emerald-900). */
+    private static final int NOTE_BG = Color.parseColor("#D1FAE5");
+    private static final int NOTE_BG_DARK = Color.parseColor("#064E3B");
+    private static final int NOTE_FG = Color.parseColor("#047857");
+    private static final int NOTE_FG_DARK = Color.parseColor("#6EE7B7");
+
+    /**
+     * "N auto-filed", ending at `right`. The same pill as the review one, in
+     * the app's filed-and-done green. Falls back to "✓ N" when the words do
+     * not fit, and returns NaN having drawn nothing when even that does not:
+     * the note is passing news, and a clipped one is worse than none.
+     */
+    private static float drawAutoFiledNote(
+        Canvas canvas, int count, float right,
+        float centreY, float room, float dp, Palette p
+    ) {
+        boolean dark = p == DARK;
+        Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+        label.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        label.setColor(dark ? NOTE_FG_DARK : NOTE_FG);
+        label.setTextSize(13.5f * dp);
+
+        float padX = 8f * dp;
+        float padY = 4.5f * dp;
+        String text = "\u2713 " + count + " auto-filed";
+        float textW = label.measureText(text);
+        if (textW + (padX * 2) > room) {
+            text = "\u2713 " + count;
+            textW = label.measureText(text);
+            if (textW + (padX * 2) > room) return Float.NaN;
+        }
+
+        Paint pill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        pill.setStyle(Paint.Style.FILL);
+        pill.setColor(dark ? NOTE_BG_DARK : NOTE_BG);
+
+        Paint.FontMetrics lm = label.getFontMetrics();
+        float h = (lm.descent - lm.ascent) + (padY * 2);
+        float left = right - textW - (padX * 2);
+        float top = centreY - (h / 2f);
+        RectF box = new RectF(left, top, right, top + h);
+        canvas.drawRoundRect(box, h / 2f, h / 2f, pill);
+        canvas.drawText(text, left + padX, top + padY - lm.ascent, label);
         return left;
     }
 

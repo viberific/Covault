@@ -21,6 +21,23 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
+     * Opening Covault ends the widget's "N auto-filed" note: the app shows its
+     * own summary of what filed itself, so the home screen has nothing left
+     * to tell. Never allowed to affect the app opening.
+     */
+    @Override
+    public void onResume() {
+        super.onResume();
+        try {
+            if (WidgetDeltaStore.clearAutoFiledNote(this, System.currentTimeMillis())) {
+                CovaultWidgetProvider.updateAll(this);
+            }
+        } catch (Throwable t) {
+            // The note then ends at the next unlock instead.
+        }
+    }
+
+    /**
      * The activity is singleTask, so a tap while Covault is already running
      * arrives here rather than through onCreate. BridgeActivity also calls
      * this with the launch intent from its own onCreate, which is how a cold

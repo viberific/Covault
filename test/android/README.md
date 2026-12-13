@@ -92,8 +92,9 @@ The authenticated test bootstrap also keeps the web selection aligned.
 - A source the user disabled leaves its alert alone, produces no queued
   capture and does not increase the widget's spending. Re-enabling it works.
 - Income and declined payments reach the durable queue quietly for web
-  classification, preserve the original alerts and do not change widget
-  spending. A completed purchase does change spending.
+  classification and do not change widget spending. With "Hide bank alerts
+  after capture" on, their original alerts are cleared once saved, as a
+  purchase's are. A completed purchase does change spending.
 - Disconnecting and reconnecting the OS listener rescans the original without
   posting another replacement or counting the expense twice on the widget.
   The native queue deliberately contains live and scan records, which the web

@@ -20,6 +20,7 @@ states:
 | Review, populated | `?screen=review&fixture=populated&theme=dark` | Duplicate and categorization controls in the queue |
 | Settings | `?screen=settings&fixture=populated&theme=dark` | Section cards, toggles, and long-content spacing |
 | Date picker | `?screen=calendar&theme=dark` | Month controls, announcement, and safe-area padding |
+| Auto filed while away | `?screen=away&theme=dark` | The card's entrance, row colors and icons, and that it fades by itself (tap to replay) |
 
 Start the local Vite server and open each address at
 `/visualTests/index.html` with the query shown above. Replace `theme=dark`

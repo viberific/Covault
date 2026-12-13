@@ -219,6 +219,53 @@
   }
 }
 
+/* "Auto filed while you were gone" (AutoFiledWhileAwayModal).
+   Everything on the app's one clock, 320ms and the shared curve, and only
+   transform and opacity, so it costs nothing on a 120Hz WebView. The disc
+   pops, the tick draws, the dots burst out in the purchases' own colours,
+   and the rows settle in after it. */
+@keyframes awayDiscPop {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes awayTickDraw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes awaySpark {
+  0% { transform: rotate(var(--spark-angle)) translateY(0) scale(0.4); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: rotate(var(--spark-angle)) translateY(-44px) scale(1); opacity: 0; }
+}
+@keyframes awayRowIn {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@utility away-disc {
+  animation: awayDiscPop 320ms cubic-bezier(0.32, 0.72, 0.24, 1) 60ms both;
+}
+@utility away-tick {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: awayTickDraw 320ms cubic-bezier(0.32, 0.72, 0.24, 1) 260ms both;
+}
+@utility away-spark {
+  opacity: 0;
+  animation: awaySpark 320ms cubic-bezier(0.32, 0.72, 0.24, 1) 260ms both;
+}
+@utility away-row {
+  animation: awayRowIn 320ms cubic-bezier(0.32, 0.72, 0.24, 1) both;
+}
+@layer utilities {
+  @media (prefers-reduced-motion: reduce) {
+    .away-disc,
+    .away-row { animation: none; }
+    .away-tick { animation: none; stroke-dashoffset: 0; }
+    .away-spark { animation: none; opacity: 0; }
+  }
+}
+
 /* Custom animations and styles */
 @keyframes nestSettle {
   0% { opacity: 0; transform: translateY(-12px) scale(1.01); }

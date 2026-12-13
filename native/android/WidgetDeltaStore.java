@@ -103,15 +103,93 @@ final class WidgetDeltaStore {
             entry.put("category", categoryFor(context, vendor));
             entry.put("atMs", atMs);
             // Whether this will show up in Review, for the widget's badge.
-            entry.put("pending", willAwaitReview(context, vendor));
+            boolean pending = willAwaitReview(context, vendor);
+            entry.put("pending", pending);
             deltas.put(entry);
 
             while (deltas.length() > MAX_DELTAS) deltas.remove(0);
 
-            prefs(context).edit().putString(DELTAS_KEY, deltas.toString()).commit();
+            SharedPreferences.Editor editor = prefs(context).edit();
+            editor.putString(DELTAS_KEY, deltas.toString());
+            if (!pending) addToAutoFiledNote(editor, context, atMs);
+            editor.commit();
             return true;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    // ── The "N auto-filed" note ───────────────────────────────────────────
+    //
+    // A purchase that files itself never reaches Review, so nothing on the
+    // widget said it had happened. The note says so once and then goes: it is
+    // news, not a to-do, and the only thing the widget keeps showing is what
+    // still waits in Review.
+    //
+    // Kept apart from the deltas on purpose. A snapshot wipes the deltas, and
+    // the app writes one whenever it loads data — including in the background
+    // moments after the capture — which would take the note down before
+    // anybody had looked at the home screen. The note ends only when someone
+    // has plausibly seen it: a few seconds after the next unlock
+    // (NotificationListener.onUserPresent), or when Covault itself is opened,
+    // which shows its own "while you were gone" summary instead.
+    //
+    // It counts what THIS store guessed would file itself (willAwaitReview),
+    // which is the deliberately simpler copy of the app's rules. A purchase the
+    // app files that this copy expected to wait is shown as "to review" until
+    // the next snapshot, never as auto-filed.
+
+    static final String AUTO_FILED_NOTE_KEY = "widget_autofiled_note";
+
+    private static void addToAutoFiledNote(SharedPreferences.Editor editor, Context context, long atMs) {
+        try {
+            JSONObject note = readAutoFiledNote(context);
+            JSONObject next = new JSONObject();
+            next.put("count", note.optInt("count", 0) + 1);
+            next.put("lastAtMs", Math.max(atMs, note.optLong("lastAtMs", 0)));
+            editor.putString(AUTO_FILED_NOTE_KEY, next.toString());
+        } catch (Exception e) {
+            // A missing note costs nothing but the note.
+        }
+    }
+
+    private static JSONObject readAutoFiledNote(Context context) {
+        try {
+            return new JSONObject(prefs(context).getString(AUTO_FILED_NOTE_KEY, "{}"));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    static int autoFiledNoteCount(Context context) {
+        return Math.max(0, readAutoFiledNote(context).optInt("count", 0));
+    }
+
+    /**
+     * End the note if nothing has been added to it since `seenAtMs`. A
+     * purchase that filed itself after the moment it was seen starts the
+     * count again rather than vanishing with the older ones. Returns whether
+     * anything changed, so the caller can skip a pointless redraw.
+     */
+    static boolean clearAutoFiledNote(Context context, long seenAtMs) {
+        JSONObject note = readAutoFiledNote(context);
+        if (note.optInt("count", 0) <= 0) return false;
+        if (note.optLong("lastAtMs", 0) > seenAtMs) return false;
+        prefs(context).edit().remove(AUTO_FILED_NOTE_KEY).commit();
+        return true;
+    }
+
+    /** A copy of `snapshot` carrying the note, for the renderer. */
+    static JSONObject withAutoFiledNote(Context context, JSONObject snapshot) {
+        if (snapshot == null) return null;
+        int count = autoFiledNoteCount(context);
+        if (count <= 0) return snapshot;
+        try {
+            JSONObject copy = new JSONObject(snapshot.toString());
+            copy.put("autoFiledNote", count);
+            return copy;
+        } catch (Exception e) {
+            return snapshot;
         }
     }
 

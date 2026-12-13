@@ -36,14 +36,90 @@ public class NotificationListener extends NotificationListenerService {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        watchForUnlock();
     }
 
     @Override
     public void onDestroy() {
+        stopWatchingForUnlock();
         super.onDestroy();
         if (instance == this) {
             instance = null;
         }
+    }
+
+    // ── Ending the widget's "N auto-filed" note ─────────────────────────
+    //
+    // The note is meant to be seen once and then go (WidgetDeltaStore). Android
+    // tells a widget nothing about whether the home screen is in view, so the
+    // nearest signal is the phone being unlocked: the note stays up through
+    // the unlock and for AUTO_FILED_NOTE_SEEN_MS after it, then the widget is
+    // redrawn without it. It is registered here because this service is
+    // already running whenever a capture can happen, and an unlock broadcast
+    // can only be received by something registered at run time.
+    //
+    // Nothing here touches capture. A failure leaves the note up until the
+    // app is next opened (MainActivity.onResume), which is the old ending.
+
+    /** How long the note stays after an unlock: long enough to reach the home screen. */
+    private static final long AUTO_FILED_NOTE_SEEN_MS = 8000;
+
+    private final android.os.Handler noteHandler =
+        new android.os.Handler(android.os.Looper.getMainLooper());
+    private android.content.BroadcastReceiver unlockReceiver;
+
+    private void watchForUnlock() {
+        try {
+            unlockReceiver = new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String action = intent == null ? null : intent.getAction();
+                    if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                        // A phone without a lock screen sends no unlock, so
+                        // the screen coming on is the moment there. With a
+                        // lock screen, wait for the unlock itself.
+                        android.app.KeyguardManager keyguard = (android.app.KeyguardManager)
+                            context.getSystemService(Context.KEYGUARD_SERVICE);
+                        if (keyguard != null && keyguard.isKeyguardLocked()) return;
+                    }
+                    onUserPresent();
+                }
+            };
+            android.content.IntentFilter filter = new android.content.IntentFilter();
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            registerReceiver(unlockReceiver, filter);
+        } catch (Throwable t) {
+            unlockReceiver = null;
+            Log.w(TAG, "could not watch for unlock (widget note stays until the app opens)", t);
+        }
+    }
+
+    private void stopWatchingForUnlock() {
+        noteHandler.removeCallbacksAndMessages(null);
+        if (unlockReceiver == null) return;
+        try {
+            unregisterReceiver(unlockReceiver);
+        } catch (Throwable t) {
+            // Already gone.
+        }
+        unlockReceiver = null;
+    }
+
+    private void onUserPresent() {
+        if (WidgetDeltaStore.autoFiledNoteCount(this) <= 0) return;
+        final long seenAt = System.currentTimeMillis();
+        final Context context = getApplicationContext();
+        noteHandler.removeCallbacksAndMessages(null);
+        noteHandler.postDelayed(() -> {
+            try {
+                if (WidgetDeltaStore.clearAutoFiledNote(context, seenAt)) {
+                    CovaultWidgetProvider.updateAll(context);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "could not end the widget note", t);
+            }
+        }, AUTO_FILED_NOTE_SEEN_MS);
     }
 
     /**

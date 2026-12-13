@@ -96,11 +96,38 @@ export function findMerchantBranchRule<T extends BranchRuleFields>(
   );
   if (categories.size !== 1) return null;
 
-  const branches = new Set(
-    realRules.map((rule) => String(rule.match_key || '').toLowerCase()).filter(Boolean),
-  );
-  if (branches.size < MIN_AGREEING_BRANCHES) return null;
+  if (countAgreeingBranches(realRules, [...categories][0]) < MIN_AGREEING_BRANCHES) return null;
 
   const rule = realRules[0];
   return { rule, category: String(rule.category_id).trim() };
+}
+
+/**
+ * How many separately matched branches name `category`. A branch is one
+ * `match_key`; two rules on one key are one branch said twice.
+ */
+export function countAgreeingBranches<T extends BranchRuleFields>(
+  rules: readonly T[],
+  category: string,
+): number {
+  const wanted = category.trim().toLowerCase();
+  const branches = new Set<string>();
+  for (const rule of rules || []) {
+    if (String(rule.category_id || '').trim().toLowerCase() !== wanted) continue;
+    const key = String(rule.match_key || '').toLowerCase();
+    if (key) branches.add(key);
+  }
+  return branches.size;
+}
+
+/**
+ * Whether the household's own rules for one merchant agree on `category`
+ * across enough branches to file without asking. The same bar a new branch
+ * has to clear in findMerchantBranchRule.
+ */
+export function branchesAgreeOn<T extends BranchRuleFields>(
+  rules: readonly T[],
+  category: string,
+): boolean {
+  return countAgreeingBranches(rules, category) >= MIN_AGREEING_BRANCHES;
 }

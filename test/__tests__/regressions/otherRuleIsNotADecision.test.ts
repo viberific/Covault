@@ -11,9 +11,11 @@
  *      vendorRuleScope.test.ts and notificationProcessor.test.ts.
  *   3. When the narrow match for THIS capture is an Other rule but the rest
  *      of the merchant agrees on exactly one real category, that real
- *      category is used instead — at confidence 0, same treatment as a
- *      borrowed partner rule, since it did not come from a rule that matched
- *      this exact incoming slug.
+ *      category is used instead. With only one other branch behind it, that
+ *      is at confidence 0 and waits in Review. With two or more separately
+ *      matched branches agreeing — the bar a brand-new branch has to clear —
+ *      it may file itself, so a merchant filed one way many times stops
+ *      asking because of one stale tap.
  *
  * This is the fix for a real, verified household bug: a household's own
  * Costco/Walmart/Wendy's/Starbucks/Safeway/No Frills/Superstore rules were
@@ -174,6 +176,57 @@ describe('the capture pipeline: suggestions and Other rescue', () => {
 
     expect(result.categoryName).toBe('Leisure');
     expect(result.overrideMatchConfidence).toBe(0);
+  });
+
+  it('files the rescued category once two other branches agree on it', async () => {
+    const rules: VendorRuleRow[] = [
+      { category_id: 'Other', proper_name: 'Safeway', match_key: 'safeway', match_type: 'exact' },
+      { category_id: 'Groceries', proper_name: 'Safeway', match_key: 'safewaysignalhill', match_type: 'exact' },
+      { category_id: 'Groceries', proper_name: 'Safeway', match_key: 'safewaycrowfoot', match_type: 'exact' },
+    ];
+    const result = await assignCaptureCategory(makeAssignmentInput({
+      vendor: 'Safeway',
+      parsed: { vendorKey: 'safeway', vendorDisplay: 'Safeway' },
+    }), makeAssignmentDependencies({
+      vendorRules: Promise.resolve({ data: rules }),
+    }));
+
+    expect(result.categoryName).toBe('Groceries');
+    expect(result.overrideMatchConfidence).toBe(0.9);
+  });
+
+  it('two rules on the same branch still count as one opinion', async () => {
+    const rules: VendorRuleRow[] = [
+      { category_id: 'Other', proper_name: 'Safeway', match_key: 'safeway', match_type: 'exact' },
+      { category_id: 'Groceries', proper_name: 'Safeway', match_key: 'safewaycrowfoot', match_type: 'exact' },
+      { category_id: 'Groceries', proper_name: 'Safeway', match_key: 'safewaycrowfoot', match_type: 'exact' },
+    ];
+    const result = await assignCaptureCategory(makeAssignmentInput({
+      vendor: 'Safeway',
+      parsed: { vendorKey: 'safeway', vendorDisplay: 'Safeway' },
+    }), makeAssignmentDependencies({
+      vendorRules: Promise.resolve({ data: rules }),
+    }));
+
+    expect(result.categoryName).toBe('Groceries');
+    expect(result.overrideMatchConfidence).toBe(0);
+  });
+
+  it('does not promote a weak match on the Other rule', async () => {
+    const rules: VendorRuleRow[] = [
+      { category_id: 'Other', proper_name: 'Safeway', match_key: 'safe', match_type: 'contains' },
+      { category_id: 'Groceries', proper_name: 'Safeway', match_key: 'safewaysignalhill', match_type: 'exact' },
+      { category_id: 'Groceries', proper_name: 'Safeway', match_key: 'safewaycrowfoot', match_type: 'exact' },
+    ];
+    const result = await assignCaptureCategory(makeAssignmentInput({
+      vendor: 'Safeway Liquor',
+      parsed: { vendorKey: 'safewayliquor', vendorDisplay: 'Safeway Liquor' },
+    }), makeAssignmentDependencies({
+      vendorRules: Promise.resolve({ data: rules }),
+    }));
+
+    expect(result.categoryName).toBe('Groceries');
+    expect(result.overrideMatchConfidence).toBeLessThan(0.9);
   });
 
   it('does not rescue Other when two real categories remain in conflict', async () => {
