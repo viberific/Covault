@@ -303,6 +303,9 @@ export async function sendExpenseCapturedNotification(
 
   try {
     await ensurePermission();
+    // Already on screen in Review: the user has seen it, so there is nothing
+    // left for a notice to tell them.
+    if (wasCaptureSeen(transactionId)) return false;
     const id = captureNotificationId(transactionId);
 
     await LocalNotifications.schedule({
@@ -369,6 +372,32 @@ export async function dismissCaptureNotification(transactionId: string): Promise
   } catch (e) {
     log.debug('[appNotifications] dismiss failed (already gone?)', e);
   }
+}
+
+/**
+ * Purchases the user has looked at on the Review page this session.
+ *
+ * Seeing a purchase in the app is what its notice was asking for, so the
+ * notice comes down then rather than when the purchase is filed. The set is
+ * also read by the capture listener: a purchase can land while Review is
+ * already open, and the app's own notice for it is posted a moment AFTER the
+ * row appears on screen. Without this, that late notice would go up for a
+ * purchase the user had just watched arrive, and stay.
+ */
+const seenCaptureIds = new Set<string>();
+
+/** Take down the notice for each of these purchases and remember they were seen. */
+export function markCapturesSeen(transactionIds: string[]): void {
+  for (const id of transactionIds) {
+    if (!id) continue;
+    seenCaptureIds.add(id);
+    void dismissCaptureNotification(id);
+  }
+}
+
+/** True once the purchase has been on screen in Review this session. */
+export function wasCaptureSeen(transactionId: string): boolean {
+  return seenCaptureIds.has(transactionId);
 }
 
 /** Destination carried in a notification's `extra`, mirroring the native side. */

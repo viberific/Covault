@@ -53,14 +53,16 @@ describe('the listener notice', () => {
     expect(LISTENER).toMatch(/cancelCaptureNotification\(event\.capture_notification_id\)/);
   });
 
-  it('is only taken down when a replacement actually went up', () => {
+  it('is only taken down when a replacement went up, or the purchase was already seen', () => {
     // Capture notifications can be switched off, in which case the pipeline
     // posts nothing. Cancelling the listener's notice then would leave no
     // notice at all for a purchase whose bank alert Covault already
-    // suppressed — the one case where the user is told nothing.
+    // suppressed — the one case where the user is told nothing. The other
+    // exception is a purchase already on screen in Review: it was seen, so no
+    // notice is owed.
     const block = LISTENER.slice(LISTENER.indexOf('sendExpenseCapturedNotification('));
     const guarded = block.slice(0, block.indexOf('});'));
-    expect(guarded).toMatch(/if \(posted && event\.capture_notification_id\)/);
+    expect(guarded).toMatch(/if \(\(posted \|\| seen\) && event\.capture_notification_id\)/);
   });
 });
 
