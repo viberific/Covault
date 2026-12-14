@@ -5,6 +5,7 @@ import TourDemoScreen from '../app/components/tour/TourDemoScreen';
 import { queryClient } from '../app/lib/cache/queryClient';
 import type { TourStage } from '../app/components/tour/tourSteps';
 import CalendarFixture from './CalendarFixture';
+import AwayFixture from './AwayFixture';
 import '../app/index.css';
 
 const tourStages: TourStage[] = ['home', 'budget', 'add', 'review', 'settings'];
@@ -34,6 +35,8 @@ createRoot(rootElement).render(
         <GuidedTour surface="demo" onFinish={() => {}} />
       ) : screen === 'calendar' ? (
         <CalendarFixture />
+      ) : screen === 'away' ? (
+        <AwayFixture />
       ) : (
         <TourDemoScreen stage={stage} fixture={fixture} />
       )}

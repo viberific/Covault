@@ -8,7 +8,7 @@ type ScreenshotName = `mobile-${'dashboard' | 'manual-filled' | 'manual-invalid'
   | 'mobile-review-dark.png' | 'mobile-settings-light.png'
   | 'mobile-review-filing-dark.png' | 'mobile-review-rejected-dark.png'
   | 'mobile-review-mixed-shop-dark.png' | 'mobile-review-split-dark.png'
-  | 'mobile-manual-split-light.png';
+  | 'mobile-manual-split-light.png' | 'mobile-away-dark.png';
 
 async function capture(page: Page, name: ScreenshotName) {
   const directory = process.env.COVAULT_SCREENSHOT_DIR;
@@ -193,3 +193,37 @@ if (capturedAppHas('app/components/common/SplitSlider.tsx')) {
   });
 }
 
+
+// "Auto filed while you were gone", over the dashboard after an hour away.
+if (capturedAppHas('app/components/Dashboard/AutoFiledWhileAwayModal.tsx')) {
+  test.describe('dark PR screenshots of the while-you-were-gone card', () => {
+    test.use({ screenshotTheme: 'dark' });
+
+    test('captures the card listing what filed itself', async ({ page }) => {
+      const now = Date.parse('2026-01-15T12:00:00.000Z');
+      const userId = '00000000-0000-4000-8000-000000000101';
+      await page.addInitScript(({ userId, leftAt }) => {
+        localStorage.setItem(`covault_left_at_v1:${userId}`, String(leftAt));
+      }, { userId, leftAt: now - 60 * 60_000 });
+      await page.route(/\/mock-supabase\/rest\/v1\/transactions(?:\?|$)/, async route => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback();
+          return;
+        }
+        const filed = (id: string, vendor: string, amount: number, budget: string, minutesAgo: number) => ({
+          id, user_id: userId, vendor, amount, date: '2026-01-15',
+          created_at: new Date(now - minutesAgo * 60_000).toISOString(), budget, type: 'Automatic',
+          recur: 'One-time', source: 'notification', is_projected: false,
+          caught_cleared: true, auto_filed: true, confidence: 0.96,
+        });
+        await route.fulfill({ status: 200, json: [
+          filed('00000000-0000-4000-8000-000000000201', 'Safeway', 36.52, 'Groceries', 40),
+          filed('00000000-0000-4000-8000-000000000202', "McDonald's", 6.5, 'Leisure', 25),
+        ] });
+      });
+      await page.goto('/');
+      await expect(page.getByText('Auto filed while you were gone', { exact: true })).toBeVisible();
+      await capture(page, 'mobile-away-dark.png');
+    });
+  });
+}

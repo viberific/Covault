@@ -326,7 +326,8 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
         try {
             JSONObject snapshot = WidgetDeltaStore.readSnapshot(context);
             if (snapshot == null) return null;
-            return WidgetDeltaStore.mergeIntoExcludingLatest(context, rollToThisMonth(snapshot));
+            return WidgetDeltaStore.withAutoFiledNote(context,
+                WidgetDeltaStore.mergeIntoExcludingLatest(context, rollToThisMonth(snapshot)));
         } catch (Exception e) {
             return null;
         }
@@ -621,7 +622,7 @@ public class CovaultWidgetProvider extends AppWidgetProvider {
             // impression than a blank tile.
             snapshot = emptySnapshot();
         }
-        return snapshot;
+        return WidgetDeltaStore.withAutoFiledNote(context, snapshot);
     }
 
     private static void renderInto(Context context, AppWidgetManager manager, int appWidgetId,

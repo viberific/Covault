@@ -8,7 +8,7 @@ import { decideMerchantRuleChoice, distinctCategories, merchantRuleScope } from 
 import { findFirstMatchingVendorRules } from '../vendors/vendorRuleMatching';
 import { findVendorMapMatch } from '../vendors/vendorMapMatching';
 import { scoreVendorMatch, toMatchKey } from '../vendors/vendorMatchConfidence';
-import { BRANCH_RULE_CONFIDENCE, findMerchantBranchRule } from '../vendors/merchantBranchRule';
+import { BRANCH_RULE_CONFIDENCE, branchesAgreeOn, findMerchantBranchRule } from '../vendors/merchantBranchRule';
 
 export interface VendorRuleRow {
   category_id: string;
@@ -104,6 +104,10 @@ export async function assignCaptureCategory(
   // `realCategories` in step 5a: an Other rule is not a second opinion, it is
   // the absence of one.
   let realCategories: string[] = [];
+  // Every one of the user's rules for this merchant, across branches. Read
+  // after the lookup to decide whether a stale Other rule may be overruled
+  // with enough confidence to file on its own (step 5a-i-b).
+  let merchantRulesForRescue: VendorRuleRow[] = [];
 
   // 5a: Check server-side overrides table.
   // Schema: overrides(id, user_id, proper_name, match_key, match_type, category_id, updated_at).
@@ -182,6 +186,7 @@ export async function assignCaptureCategory(
       // every other branch of the same restaurant said something else.
       const ruleChoice = decideMerchantRuleChoice(matching, allRows);
       const merchantRules = ruleChoice.merchantRules;
+      merchantRulesForRescue = merchantRules;
       realCategories = ruleChoice.realCategories;
       overrideRuleConflict = ruleChoice.kind === 'conflict';
       overrideRows = ruleChoice.kind === 'matched' ? [ruleChoice.rule] : [];
@@ -298,10 +303,16 @@ export async function assignCaptureCategory(
     // decided anything, not a decision of its own.
     //
     // So when the narrow match came back Other and the rest of the merchant
-    // agrees on exactly one real category, that real category wins instead —
-    // at confidence 0, same treatment as a borrowed partner or pool rule,
-    // because this answer did not come from a rule that matched the incoming
-    // slug and must still earn a human's glance before it can auto-file.
+    // agrees on exactly one real category, that real category wins instead.
+    // How sure that answer is depends on how much of the merchant agrees. One
+    // other branch is a single opinion, so it stays at confidence 0 and waits
+    // in Review. Two or more separately matched branches agreeing is the same
+    // evidence a brand-new branch needs to file itself (merchantBranchRule.ts),
+    // and a household's Safeway sat in Review with a green Groceries tick on
+    // every visit to the one branch once tapped as Other, however many times
+    // the rest had been filed. So at that bar it scores as a branch rule —
+    // never above the narrow match's own score, so a weak contains-match on
+    // the Other rule cannot be promoted into a confident one.
     // Two or more real categories elsewhere already routed this to review
     // above (`overrideRuleConflict`), so this only ever fires on the case
     // that truly has one honest answer.
@@ -319,10 +330,14 @@ export async function assignCaptureCategory(
         // merchantRuleScope, so whatever it set stays correct.
         categoryId = realCat.id;
         categoryName = realCat.name;
-        overrideMatchConfidence = 0;
+        const settled = branchesAgreeOn(merchantRulesForRescue, realCat.name);
+        overrideMatchConfidence = settled
+          ? Math.min(overrideMatchConfidence, BRANCH_RULE_CONFIDENCE)
+          : 0;
         log.debug(
           `[AI pipeline] ${vendor} matched an Other rule for this branch, but the rest of the ` +
-          `chain agrees on ${categoryName} — using that instead, still routed to review`,
+          `chain agrees on ${categoryName} — using that instead` +
+          (settled ? ' (settled across branches)' : ', still routed to review'),
         );
       }
     }

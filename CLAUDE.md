@@ -182,6 +182,8 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "set up a new database" / "which migrations does the database still need" | `docs/DATABASE_SETUP.md` — the one setup path, the applied-on-live table, and how to verify `supabase/schema.sql` against live |
 | "the browser tests are failing" | `playwright.config.ts` → `e2e/fixtures.ts` (blocks every outside request, creates a separate test household per test) → `e2e/mockSupabase.ts` (the stand-in database, served by Vite in `e2e` mode only) |
 | "the review list / badge is wrong" | `app/lib/capture/reviewQueue.ts` — the single definition of "waiting"; the list, badge and widget all read it |
+| "the widget's 'N auto-filed' note won't go away / never shows" | `WidgetDeltaStore` (`AUTO_FILED_NOTE_KEY`, added only for a capture the phone expects to file itself) → `onUserPresent` in `native/android/NotificationListener.java` (ends it 8 seconds after an unlock) and `MainActivity.onResume` (ends it when the app opens). See Invariants |
+| "the 'Auto filed while you were gone' card showed / didn't show" | `app/lib/capture/autoFiledWhileAway.ts` (a minute away, rows saved after leaving) → `app/components/Dashboard/useAutoFiledWhileAway.ts` → `AutoFiledWhileAwayModal.tsx` |
 | "the widget is stale or wrong" | `app/lib/native/widgetSnapshot.ts` → `native/android/WidgetDeltaStore.java` → `native/android/WidgetRenderer.java` |
 | "the 'add widget' button in settings doesn't work" | `native/android/CovaultWidgetPlugin.java` (`isSupported` / `requestPinAppWidget`) → `app/components/settings/DashboardSettingsModal/sections/HomeScreenWidgetSection/HomeScreenWidgetSection.tsx` — the button is one of two routes and only ever shown once `isSupported` says the launcher can honour it; the other route is the written steps, unconditional and always correct |
 | "notifications look wrong / didn't arrive" | `app/lib/native/appNotifications.ts` (JS-posted) and `native/android/NotificationListener.java` (native, fires with app closed) |
@@ -773,8 +775,12 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   outvote — or count as "disagreeing with" — a single real answer elsewhere
   on the same merchant; when the narrow rule that matched THIS capture's own
   slug turns out to be that stale Other row, the merchant's one real category
-  is used instead, at confidence 0 (the same treatment as a borrowed partner
-  rule), so it still lands in Review rather than auto-filing. Two or more
+  is used instead. Backed by only one other branch, that is at confidence 0
+  and lands in Review. Backed by two or more separately matched branches —
+  the same bar `merchantBranchRule.ts` sets for a new branch — it scores as a
+  branch rule and may auto-file, never above the narrow match's own score:
+  a household's Safeway sat in Review with a green Groceries tick on every
+  visit to the one branch once tapped as Other. Two or more
   REAL categories are untouched by any of this and still route to review
   exactly as before — this only ever resolves the case that has exactly one
   honest answer. `otherRuleIsNotADecision.test.ts` pins all of it, including
@@ -924,6 +930,19 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   through to a "legacy" insert with no budget, which could only fail — and,
   having returned normally, released the capture from the queue for good.
   `captureSurvivesPipelineError.test.ts` pins it.
+
+- **The widget's "N auto-filed" note is news, not a to-do, and lives apart
+  from the deltas.** The only thing the widget keeps showing is what waits in
+  Review. A purchase the phone expects to file itself adds to a separate note
+  that a snapshot does not wipe, because the app writes snapshots in the
+  background moments after a capture and would take the note down before
+  anyone looked. Android never tells a widget it is on screen, so the note
+  ends 8 seconds after the next unlock (a receiver registered by the
+  notification listener, which is running whenever a capture can happen) or
+  when Covault opens, which then shows "Auto filed while you were gone"
+  instead. The count is the phone's own simpler guess (`willAwaitReview`), so
+  a purchase the app files that the phone expected to wait shows as "to
+  review" until the next snapshot, never as auto-filed.
 
 - **The budget order comes from `app/lib/budgets/budgetOrder.ts`, not from the database.**
   `budgets` has no primary key and no sort column, and `loadUserBudgets` reads

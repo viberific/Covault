@@ -1391,8 +1391,8 @@ describe('a branch taught Other does not outvote the rest of the chain', () => {
     { category_id: 'Leisure', proper_name: "Wendy's", match_key: 'wendyscochrane', match_type: 'exact', updated_at: new Date().toISOString() },
   ];
 
-  it('files the Crowfoot branch as Leisure, not Other, and never at full confidence', async () => {
-    getChain('overrides').select = vi.fn(() => alwaysChain(WENDYS_RULES));
+  async function captureCrowfoot(rules: typeof WENDYS_RULES) {
+    getChain('overrides').select = vi.fn(() => alwaysChain(rules));
     const txChain = getChain('transactions');
     txChain.select = vi.fn(() => emptyChain());
     txChain.insert = vi.fn().mockResolvedValue({ error: null });
@@ -1407,17 +1407,27 @@ describe('a branch taught Other does not outvote the rest of the chain', () => {
       }),
       WENDYS_CATEGORIES,
     );
+    const row = txChain.insert.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    return { result, row };
+  }
+
+  it('files the Crowfoot branch as Leisure by itself once two other branches agree', async () => {
+    const { result, row } = await captureCrowfoot(WENDYS_RULES);
+
+    expect(result.categoryName).toBe('Leisure');
+    expect(result.autoAccepted).toBe(true);
+    expect(row?.budget).toBe('Leisure');
+    expect(row?.auto_filed).toBe(true);
+  });
+
+  it('asks instead when only one other branch says Leisure', async () => {
+    const { result, row } = await captureCrowfoot(WENDYS_RULES.slice(0, 2));
 
     expect(result.categoryName).toBe('Leisure');
     expect(result.autoAccepted).toBe(false);
-    const row = txChain.insert.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
     expect(row?.budget).toBe('Leisure');
     expect(row).not.toHaveProperty('auto_filed');
     expect(row).not.toHaveProperty('caught_cleared');
-    // Never full confidence: this came from a sibling branch's rule, not the
-    // one that matched THIS capture's own slug, so it must still land in
-    // Review rather than auto-file.
-    expect((row?.confidence as number) ?? 0).toBeLessThan(1);
   });
 
   it('still routes to review when two REAL categories genuinely disagree', async () => {
