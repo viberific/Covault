@@ -131,6 +131,19 @@ final class WidgetRenderer {
      */
     private static final float NUMERAL_TRACKING = -0.03f;
 
+    /**
+     * The figures in the middle of a widget too narrow for a column. The
+     * total is half the ring's radius, up to 30dp; the line under it is half
+     * the total, up to 15dp, so a 2x2 widget reads its remaining balance at
+     * about 12dp instead of 7. Both still shrink to fit the hole.
+     */
+    private static final float COMPACT_TOTAL_OF_RADIUS = 0.5f;
+    private static final float COMPACT_TOTAL_MAX_DP = 30f;
+    private static final float COMPACT_SUB_OF_TOTAL = 0.5f;
+    private static final float COMPACT_SUB_MAX_DP = 15f;
+    /** Height of a digit as a share of the text size, for centring. */
+    private static final float CAP_HEIGHT = 0.72f;
+
     private static final float MIN_ICON_ARC_DEGREES = 26f;
 
     /** Gap between arcs, in degrees, so slice boundaries read at a glance. */
@@ -526,7 +539,17 @@ final class WidgetRenderer {
                 ? focusedValue
                 : monthValue;
         }
-        float totalSize = clamp(radius * 0.42f, 13f * renderScale, 40f * renderScale);
+        // A widget with no column has nothing but the ring to say what the
+        // month looks like, so its two figures are sized from the ring in dp
+        // rather than capped at a fixed pixel size. Capped, a 2x2 widget drew
+        // the total at about 20dp and "$989.21 left" at about 7dp — the one
+        // line that answers "can I spend this" was the one nobody could read.
+        // The wide widget keeps its sizes: its column prints the remaining
+        // figure large already. See COMPACT_* above.
+        boolean compact = legendWidth <= 0;
+        float totalSize = compact
+            ? clamp(radius * COMPACT_TOTAL_OF_RADIUS, 13f * renderScale, COMPACT_TOTAL_MAX_DP * dp)
+            : clamp(radius * 0.42f, 13f * renderScale, 40f * renderScale);
         centre.setTextSize(totalSize);
         float measured = centre.measureText(sizer);
         if (measured > hole && measured > 0) {
@@ -535,20 +558,11 @@ final class WidgetRenderer {
             measured = centre.measureText(sizer);
         }
 
-        float centreBaseline = cy + (totalSize * 0.34f);
-        if (monthText > 0f) {
-            centre.setAlpha(alpha255(monthText));
-            canvas.drawText(monthValue, cx, centreBaseline, centre);
-        }
-        if (focused != null && focusedText > 0f) {
-            centre.setAlpha(alpha255(focusedText));
-            canvas.drawText(focusedValue, cx, centreBaseline, centre);
-        }
-        centre.setAlpha(255);
-
         Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
         sub.setTextAlign(Paint.Align.CENTER);
-        float subSize = clamp(totalSize * 0.36f, 9f * renderScale, 14f * renderScale);
+        float subSize = compact
+            ? clamp(totalSize * COMPACT_SUB_OF_TOTAL, 9f * renderScale, COMPACT_SUB_MAX_DP * dp)
+            : clamp(totalSize * 0.36f, 9f * renderScale, 14f * renderScale);
         sub.setTextSize(subSize);
 
         // What the line under the figure is going to say, worked out before it
@@ -578,6 +592,19 @@ final class WidgetRenderer {
         // figure above is: during a cross-fade the two lines must not be
         // different sizes, or the words change size as they swap.
         float subRoom = hole;
+        float subGap = compact ? 3f * dp : 4f * dp;
+        boolean hasSub = monthSubText != null || focusedSubText != null;
+        if (compact && hasSub) {
+            // The line sits below the middle of the hole, where the hole is
+            // narrower than the figure's own width. Measured at the line's
+            // baseline as it would land at this size; shrinking only lifts it
+            // to where the hole is wider, so this can only err towards room.
+            float holeRadius = radius - (ringStroke / 2f);
+            float block = (totalSize * CAP_HEIGHT) + subGap + subSize;
+            float dy = (block / 2f);
+            subRoom = 2f * (float) Math.sqrt(Math.max(0f,
+                (holeRadius * holeRadius) - (dy * dy))) * 0.9f;
+        }
         float widest = 0f;
         if (monthSubText != null) widest = Math.max(widest, sub.measureText(monthSubText));
         if (focusedSubText != null) widest = Math.max(widest, sub.measureText(focusedSubText));
@@ -586,7 +613,23 @@ final class WidgetRenderer {
             sub.setTextSize(subSize);
         }
 
-        float subY = centreBaseline + subSize + (4f * dp);
+        // A lone figure sits on the ring's centre. With a line under it, the
+        // pair is centred together — at the old sizes the line was small
+        // enough to hang below unnoticed; at these it would sit visibly low.
+        float centreBaseline = compact && hasSub
+            ? cy - (((totalSize * CAP_HEIGHT) + subGap + subSize) / 2f) + (totalSize * CAP_HEIGHT)
+            : cy + (totalSize * 0.34f);
+        float subY = centreBaseline + subSize + subGap;
+
+        if (monthText > 0f) {
+            centre.setAlpha(alpha255(monthText));
+            canvas.drawText(monthValue, cx, centreBaseline, centre);
+        }
+        if (focused != null && focusedText > 0f) {
+            centre.setAlpha(alpha255(focusedText));
+            canvas.drawText(focusedValue, cx, centreBaseline, centre);
+        }
+        centre.setAlpha(255);
 
         // The line under it swaps on the same clock: what is left of the month,
         // or the name of the category that has taken the ring over.
