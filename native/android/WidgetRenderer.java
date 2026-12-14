@@ -132,15 +132,14 @@ final class WidgetRenderer {
     private static final float NUMERAL_TRACKING = -0.03f;
 
     /**
-     * The figures in the middle of a widget too narrow for a column. The
-     * total is half the ring's radius, up to 30dp; the line under it is half
-     * the total, up to 15dp, so a 2x2 widget reads its remaining balance at
-     * about 12dp instead of 7. Both still shrink to fit the hole.
+     * The two lines in the middle of a widget too narrow for a column,
+     * "$4,356 Spent" over "$989.21 Left". One size for both: a quarter of the
+     * ring's radius, up to 15dp, still shrunk to fit the hole. COMPACT_LEADING
+     * is baseline to baseline, as a multiple of that size.
      */
-    private static final float COMPACT_TOTAL_OF_RADIUS = 0.5f;
-    private static final float COMPACT_TOTAL_MAX_DP = 30f;
-    private static final float COMPACT_SUB_OF_TOTAL = 0.5f;
-    private static final float COMPACT_SUB_MAX_DP = 15f;
+    private static final float COMPACT_LINE_OF_RADIUS = 0.25f;
+    private static final float COMPACT_LINE_MAX_DP = 15f;
+    private static final float COMPACT_LEADING = 1.25f;
     /** Height of a digit as a share of the text size, for centring. */
     private static final float CAP_HEIGHT = 0.72f;
 
@@ -523,143 +522,160 @@ final class WidgetRenderer {
         String monthValue = money(monthSpent);
         String focusedValue = focused != null ? money(focused.amount) : monthValue;
 
-        // Shrink to fit the hole rather than drawing over the ring. The review
-        // pill has always measured itself; this did not, so a five-figure month
-        // printed straight across the arcs.
-        //
-        // Fitted once, to whichever figure is widest, and every frame of an
-        // animation is drawn at that size — including a run that is genuinely
-        // counting, which hands in the value it is counting towards. A figure
-        // that re-fits itself per frame is a figure that changes size while you
-        // are reading it.
-        float hole = (radius - (ringStroke / 2f)) * 2f * 0.88f;
-        String sizer = snapshot.optString("centreSizeLabel", "");
-        if (sizer.isEmpty()) {
-            sizer = centre.measureText(focusedValue) > centre.measureText(monthValue)
-                ? focusedValue
-                : monthValue;
-        }
-        // A widget with no column has nothing but the ring to say what the
-        // month looks like, so its two figures are sized from the ring in dp
-        // rather than capped at a fixed pixel size. Capped, a 2x2 widget drew
-        // the total at about 20dp and "$989.21 left" at about 7dp — the one
-        // line that answers "can I spend this" was the one nobody could read.
-        // The wide widget keeps its sizes: its column prints the remaining
-        // figure large already. See COMPACT_* above.
-        boolean compact = legendWidth <= 0;
-        float totalSize = compact
-            ? clamp(radius * COMPACT_TOTAL_OF_RADIUS, 13f * renderScale, COMPACT_TOTAL_MAX_DP * dp)
-            : clamp(radius * 0.42f, 13f * renderScale, 40f * renderScale);
-        centre.setTextSize(totalSize);
-        float measured = centre.measureText(sizer);
-        if (measured > hole && measured > 0) {
-            totalSize = Math.max(11f * renderScale, totalSize * (hole / measured));
-            centre.setTextSize(totalSize);
-            measured = centre.measureText(sizer);
-        }
-
-        Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
-        sub.setTextAlign(Paint.Align.CENTER);
-        float subSize = compact
-            ? clamp(totalSize * COMPACT_SUB_OF_TOTAL, 9f * renderScale, COMPACT_SUB_MAX_DP * dp)
-            : clamp(totalSize * 0.36f, 9f * renderScale, 14f * renderScale);
-        sub.setTextSize(subSize);
-
-        // What the line under the figure is going to say, worked out before it
-        // is drawn so it can be measured — the figure above has always been
-        // fitted to the hole and this never was, so on a narrow widget
-        // "$3,534.90 left" printed straight out across the ring and was cut
-        // off by the edge of the card. The rules for WHICH of these is drawn
-        // are unchanged; they are only decided earlier now.
+        // Shared by both layouts, decided up front so both can measure it.
         boolean nothingAtAll = total <= 0 && Math.abs(monthSpent) < 0.005;
         double remainingForSub = snapshot.optDouble("remaining", 0);
         boolean overBudget = remainingForSub < 0;
-        String monthSubText = null;
-        if (nothingAtAll) {
-            monthSubText = "No spending yet";
-        } else if (legendWidth <= 0) {
-            // Only when there is no legend. On a wide widget the same figure
-            // is the first thing in the right-hand column, at a size that can
-            // actually be read — printing it here as well would be the same
-            // number twice, one of them as a footnote.
-            monthSubText = overBudget
-                ? balanceMoney(-remainingForSub) + " over"
-                : balanceMoney(remainingForSub) + " left";
-        }
-        String focusedSubText = focused != null ? focused.name : null;
+        String sizer = snapshot.optString("centreSizeLabel", "");
+        float hole = (radius - (ringStroke / 2f)) * 2f * 0.88f;
+        float totalSize;
+        float measured;
 
-        // Fitted to whichever of the two is wider, for the same reason the
-        // figure above is: during a cross-fade the two lines must not be
-        // different sizes, or the words change size as they swap.
-        float subRoom = hole;
-        float subGap = compact ? 3f * dp : 4f * dp;
-        boolean hasSub = monthSubText != null || focusedSubText != null;
-        if (compact && hasSub) {
-            // The line sits below the middle of the hole, where the hole is
-            // narrower than the figure's own width. Measured at the line's
-            // baseline as it would land at this size; shrinking only lifts it
-            // to where the hole is wider, so this can only err towards room.
-            float holeRadius = radius - (ringStroke / 2f);
-            float block = (totalSize * CAP_HEIGHT) + subGap + subSize;
-            float dy = (block / 2f);
-            subRoom = 2f * (float) Math.sqrt(Math.max(0f,
-                (holeRadius * holeRadius) - (dy * dy))) * 0.9f;
-        }
-        float widest = 0f;
-        if (monthSubText != null) widest = Math.max(widest, sub.measureText(monthSubText));
-        if (focusedSubText != null) widest = Math.max(widest, sub.measureText(focusedSubText));
-        if (widest > subRoom && widest > 0) {
-            subSize = Math.max(8f * renderScale, subSize * (subRoom / widest));
-            sub.setTextSize(subSize);
-        }
+        if (legendWidth <= 0) {
+            // ── A widget with no column: two matching lines ──
+            // "$4,356 Spent" over "$989.21 Left", same size, same weight, same
+            // colour. A big total over a small grey line read as two different
+            // kinds of thing fighting for the middle; the ring is the only
+            // picture here, and the two numbers are equal halves of one
+            // sentence about the month. Sized from the ring in dp, not capped
+            // at a pixel size, which is what left the "left" line at about
+            // 7dp on a 2x2 widget.
+            String monthTop = monthValue + " Spent";
+            String focusedTop = focusedValue + " Spent";
+            String monthBottom = nothingAtAll
+                ? "No spending yet"
+                : overBudget
+                    ? balanceMoney(-remainingForSub) + " Over"
+                    : balanceMoney(remainingForSub) + " Left";
+            String focusedBottom = focused != null ? focused.name : null;
 
-        // A lone figure sits on the ring's centre. With a line under it, the
-        // pair is centred together — at the old sizes the line was small
-        // enough to hang below unnoticed; at these it would sit visibly low.
-        float centreBaseline = compact && hasSub
-            ? cy - (((totalSize * CAP_HEIGHT) + subGap + subSize) / 2f) + (totalSize * CAP_HEIGHT)
-            : cy + (totalSize * 0.34f);
-        float subY = centreBaseline + subSize + subGap;
+            Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+            line.setTextAlign(Paint.Align.CENTER);
+            line.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            float size = clamp(radius * COMPACT_LINE_OF_RADIUS,
+                9f * renderScale, COMPACT_LINE_MAX_DP * dp);
+            line.setTextSize(size);
 
-        if (monthText > 0f) {
-            centre.setAlpha(alpha255(monthText));
-            canvas.drawText(monthValue, cx, centreBaseline, centre);
-        }
-        if (focused != null && focusedText > 0f) {
-            centre.setAlpha(alpha255(focusedText));
-            canvas.drawText(focusedValue, cx, centreBaseline, centre);
-        }
-        centre.setAlpha(255);
-
-        // The line under it swaps on the same clock: what is left of the month,
-        // or the name of the category that has taken the ring over.
-        //
-        // "Nothing here yet" is about there being nothing at all, not about the
-        // ring being empty. Branching on the slices alone meant a month with
-        // more refunds than purchases printed a negative total directly above
-        // the words "No spending yet".
-        if (monthText > 0f && monthSubText != null) {
-            sub.setColor(p.secondary);
-            sub.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            sub.setAlpha(alpha255(monthText));
-            // Negative remaining is real information — rendered, not clamped.
-            // It also gets the app's rose and a bold weight: being over budget
-            // was previously distinguishable only by a minus sign.
-            if (!nothingAtAll && overBudget) {
-                sub.setColor(p.danger);
-                sub.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            // Both lines at ONE size, fitted to whichever of everything that
+            // can be drawn here is widest — including the other half of a
+            // cross-fade and a figure still counting towards its value — so
+            // nothing changes size while it is being read.
+            String widestTop = sizer.isEmpty() ? monthTop : sizer + " Spent";
+            float widest = 0f;
+            for (String s : new String[] { widestTop, monthTop, focusedTop,
+                    monthBottom, focusedBottom }) {
+                if (s != null) widest = Math.max(widest, line.measureText(s));
             }
-            canvas.drawText(monthSubText, cx, subY, sub);
+            // The lines sit above and below the middle of the hole, where it
+            // is narrower than across the centre; measured at the outer edge
+            // of the pair. Shrinking only pulls them inwards, towards room.
+            float holeRadius = radius - (ringStroke / 2f);
+            float dy = size * ((CAP_HEIGHT + COMPACT_LEADING) / 2f);
+            float room = 2f * (float) Math.sqrt(Math.max(0f,
+                (holeRadius * holeRadius) - (dy * dy))) * 0.9f;
+            if (widest > room && widest > 0) {
+                size = Math.max(8f * renderScale, size * (room / widest));
+                line.setTextSize(size);
+            }
+
+            float topBaseline = cy - (size * (CAP_HEIGHT + COMPACT_LEADING) / 2f)
+                + (size * CAP_HEIGHT);
+            float bottomBaseline = topBaseline + (size * COMPACT_LEADING);
+
+            if (monthText > 0f) {
+                line.setColor(p.primary);
+                line.setAlpha(alpha255(monthText));
+                canvas.drawText(monthTop, cx, topBaseline, line);
+                // Being over is real information, so it keeps the app's rose
+                // rather than reading like an ordinary balance.
+                line.setColor(!nothingAtAll && overBudget ? p.danger : p.primary);
+                line.setAlpha(alpha255(monthText));
+                canvas.drawText(monthBottom, cx, bottomBaseline, line);
+            }
+            if (focused != null && focusedText > 0f) {
+                line.setColor(p.primary);
+                line.setAlpha(alpha255(focusedText));
+                canvas.drawText(focusedTop, cx, topBaseline, line);
+                // The category's own name in its own colour, because the ring
+                // no longer says which one it is — every band is that colour.
+                line.setColor(focused.color);
+                line.setAlpha(alpha255(focusedText));
+                canvas.drawText(focusedBottom, cx, bottomBaseline, line);
+            }
+
+            totalSize = size;
+            measured = line.measureText(monthTop);
+        } else {
+            // ── A wide widget: the figure alone ──
+            // Its column prints what is left, large, so the ring carries the
+            // total and, opened on a category, that category's name.
+            //
+            // Shrink to fit the hole rather than drawing over the ring.
+            // Fitted once, to whichever figure is widest, and every frame of
+            // an animation is drawn at that size — including a run that is
+            // genuinely counting, which hands in the value it is counting
+            // towards. A figure that re-fits itself per frame is a figure that
+            // changes size while you are reading it.
+            if (sizer.isEmpty()) {
+                sizer = centre.measureText(focusedValue) > centre.measureText(monthValue)
+                    ? focusedValue
+                    : monthValue;
+            }
+            totalSize = clamp(radius * 0.42f, 13f * renderScale, 40f * renderScale);
+            centre.setTextSize(totalSize);
+            measured = centre.measureText(sizer);
+            if (measured > hole && measured > 0) {
+                totalSize = Math.max(11f * renderScale, totalSize * (hole / measured));
+                centre.setTextSize(totalSize);
+                measured = centre.measureText(sizer);
+            }
+
+            float centreBaseline = cy + (totalSize * 0.34f);
+            if (monthText > 0f) {
+                centre.setAlpha(alpha255(monthText));
+                canvas.drawText(monthValue, cx, centreBaseline, centre);
+            }
+            if (focused != null && focusedText > 0f) {
+                centre.setAlpha(alpha255(focusedText));
+                canvas.drawText(focusedValue, cx, centreBaseline, centre);
+            }
+            centre.setAlpha(255);
+
+            Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sub.setTextAlign(Paint.Align.CENTER);
+            float subSize = clamp(totalSize * 0.36f, 9f * renderScale, 14f * renderScale);
+            sub.setTextSize(subSize);
+
+            // "No spending yet" is about there being nothing at all, not about
+            // the ring being empty: a month with more refunds than purchases
+            // must not print a negative total over those words.
+            String monthSubText = nothingAtAll ? "No spending yet" : null;
+            String focusedSubText = focused != null ? focused.name : null;
+
+            // Fitted to whichever of the two is wider: during a cross-fade the
+            // two lines must not be different sizes.
+            float widest = 0f;
+            if (monthSubText != null) widest = Math.max(widest, sub.measureText(monthSubText));
+            if (focusedSubText != null) widest = Math.max(widest, sub.measureText(focusedSubText));
+            if (widest > hole && widest > 0) {
+                subSize = Math.max(8f * renderScale, subSize * (hole / widest));
+                sub.setTextSize(subSize);
+            }
+
+            float subY = centreBaseline + subSize + (4f * dp);
+            if (monthText > 0f && monthSubText != null) {
+                sub.setColor(p.secondary);
+                sub.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                sub.setAlpha(alpha255(monthText));
+                canvas.drawText(monthSubText, cx, subY, sub);
+            }
+            if (focusedSubText != null && focusedText > 0f) {
+                sub.setColor(focused.color);
+                sub.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+                sub.setAlpha(alpha255(focusedText));
+                canvas.drawText(focusedSubText, cx, subY, sub);
+            }
         }
-        if (focusedSubText != null && focusedText > 0f) {
-            // The category's own name, because the ring no longer says which
-            // one it is — every band is the same colour now.
-            sub.setColor(focused.color);
-            sub.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            sub.setAlpha(alpha255(focusedText));
-            canvas.drawText(focusedSubText, cx, subY, sub);
-        }
-        sub.setAlpha(255);
         // ── Icons on the arcs. These are the labels; there is no legend. ──
         // Icon chips are how the arcs are labelled. With one category filling
         // the ring there is nothing to tell apart, and a single chip adrift on
