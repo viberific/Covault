@@ -932,6 +932,24 @@ public class CovaultNotificationPlugin extends Plugin {
     }
 
     /**
+     * The app filed a capture without review. Tells the widget, which may have
+     * guessed it would wait in Review; see WidgetDeltaStore.markAutoFiled.
+     */
+    @PluginMethod
+    public void markWidgetAutoFiled(PluginCall call) {
+        try {
+            Long atMs = call.getLong("atMs");
+            if (atMs != null && WidgetDeltaStore.markAutoFiled(
+                    getContext(), atMs, Boolean.TRUE.equals(call.getBoolean("announce", false)))) {
+                CovaultWidgetProvider.updateAll(getContext());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "markWidgetAutoFiled failed", e);
+        }
+        call.resolve();
+    }
+
+    /**
      * Whether Android is allowed to put Covault to sleep.
      *
      * The listener runs with the app closed, which is the whole point of it —

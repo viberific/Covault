@@ -134,10 +134,12 @@ final class WidgetDeltaStore {
     // (NotificationListener.onUserPresent), or when Covault itself is opened,
     // which shows its own "while you were gone" summary instead.
     //
-    // It counts what THIS store guessed would file itself (willAwaitReview),
-    // which is the deliberately simpler copy of the app's rules. A purchase the
-    // app files that this copy expected to wait is shown as "to review" until
-    // the next snapshot, never as auto-filed.
+    // It starts from what THIS store guessed would file itself
+    // (willAwaitReview), the deliberately simpler copy of the app's rules. When
+    // the app's own pipeline then files a capture this copy expected to wait,
+    // it says so through markAutoFiled, which moves that one capture from "to
+    // review" to the note. With the app fully closed nothing can correct the
+    // guess, so such a capture still shows as "to review" until the app runs.
 
     static final String AUTO_FILED_NOTE_KEY = "widget_autofiled_note";
 
@@ -151,6 +153,38 @@ final class WidgetDeltaStore {
         } catch (Exception e) {
             // A missing note costs nothing but the note.
         }
+    }
+
+    /**
+     * The app's pipeline filed the capture posted at `atMs` without review.
+     * If this store had guessed it would wait, its delta stops counting
+     * towards "to review" and, when `announce` is set, it joins the note
+     * instead. A delta this store already counted as auto-filed is left alone,
+     * so nothing is counted twice, and so is one a snapshot has already
+     * replaced. Returns whether anything changed, so the caller can skip a
+     * pointless redraw.
+     *
+     * `announce` is false while Covault is on screen: the person is looking at
+     * the app, and the note would only tell them later what they saw.
+     */
+    static boolean markAutoFiled(Context context, long atMs, boolean announce) {
+        try {
+            JSONArray deltas = readDeltas(context);
+            for (int i = 0; i < deltas.length(); i++) {
+                JSONObject d = deltas.optJSONObject(i);
+                if (d == null || d.optLong("atMs", -1) != atMs) continue;
+                if (!d.optBoolean("pending", true)) return false;
+                d.put("pending", false);
+                SharedPreferences.Editor editor = prefs(context).edit();
+                editor.putString(DELTAS_KEY, deltas.toString());
+                if (announce) addToAutoFiledNote(editor, context, atMs);
+                editor.commit();
+                return true;
+            }
+        } catch (Exception e) {
+            // The widget then shows "to review" until the next snapshot.
+        }
+        return false;
     }
 
     private static JSONObject readAutoFiledNote(Context context) {

@@ -274,6 +274,13 @@ export interface CovaultNotificationPlugin {
   updateWidget(options: { snapshot: string; rules: string; autoFile: boolean }): Promise<void>;
 
   /**
+   * The pipeline filed the capture posted at `atMs` without review. The widget
+   * stops counting it as waiting and, with `announce`, shows it as auto-filed.
+   * Prefer the `markWidgetAutoFiled` helper below, which tolerates an older APK.
+   */
+  markWidgetAutoFiled(options: { atMs: number; announce: boolean }): Promise<void>;
+
+  /**
    * Forget the signed-out account's widget figures and the rules mirrored to
    * the listener. Leaves the pending capture queue alone.
    */
@@ -872,6 +879,31 @@ export async function pushWidgetSnapshot(
     });
   } catch (e) {
     log.debug('[covaultNotification] updateWidget unavailable:', e);
+  }
+}
+
+/**
+ * Tell the widget the app filed a capture without review.
+ *
+ * The phone guesses on its own, with a simpler copy of the rules, whether a
+ * capture will wait in Review; when it guessed wrong the widget said "1 to
+ * review" for a purchase that was already filed. This corrects that one
+ * capture, found by the bank alert's post time, which is what the phone
+ * recorded it under. `announce` is for when Covault is not on screen: the
+ * widget then shows "1 auto filed" until the person has seen it.
+ *
+ * Silent on web and on an APK built before the native method existed.
+ */
+export async function markWidgetAutoFiled(
+  atMs: number,
+  announce: boolean,
+  plugin: CovaultNotificationPlugin | null = covaultNotification,
+): Promise<void> {
+  if (!plugin || !Number.isFinite(atMs)) return;
+  try {
+    await plugin.markWidgetAutoFiled({ atMs, announce });
+  } catch (e) {
+    log.debug('[covaultNotification] markWidgetAutoFiled unavailable:', e);
   }
 }
 
