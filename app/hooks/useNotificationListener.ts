@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import type { Transaction, User, BudgetCategory } from '../types';
-import { covaultNotification, cancelCaptureNotification, acknowledgeCaptureNotification } from '../lib/native/covaultNotification';
+import { covaultNotification, cancelCaptureNotification, acknowledgeCaptureNotification, markWidgetAutoFiled } from '../lib/native/covaultNotification';
 import type { TransactionDetectedEvent } from '../lib/native/covaultNotification';
 import { drainQueuedNotifications } from '../lib/capture/pendingCaptureQueue';
 import { processNotificationWithAI, buildInMemoryDedupKey } from '../lib/capture/notificationProcessor';
@@ -340,6 +340,16 @@ export const useNotificationListener = ({
                     );
                     tx.softDuplicateOf = result.softDuplicateOf;
                   }
+                  // The phone guessed on its own whether this would wait in
+                  // Review, and may have put "1 to review" on the widget for
+                  // a purchase that has just filed itself. Sent before the
+                  // row reaches app state, because the snapshot that follows
+                  // replaces the phone's record of the capture. While Covault
+                  // is on screen the widget is only corrected, not told.
+                  if (result.autoAccepted === true && typeof event.timestamp === 'number') {
+                    void markWidgetAutoFiled(event.timestamp, document.visibilityState === 'hidden');
+                  }
+
                   if (onAutoAcceptedTransaction) {
                     onAutoAcceptedTransaction(tx);
                   } else {

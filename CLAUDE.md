@@ -940,9 +940,13 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   ends 8 seconds after the next unlock (a receiver registered by the
   notification listener, which is running whenever a capture can happen) or
   when Covault opens, which then shows "Auto filed while you were gone"
-  instead. The count is the phone's own simpler guess (`willAwaitReview`), so
-  a purchase the app files that the phone expected to wait shows as "to
-  review" until the next snapshot, never as auto-filed.
+  instead. The count starts from the phone's own simpler guess
+  (`willAwaitReview`); when the app's pipeline files a capture the phone
+  expected to wait, `markWidgetAutoFiled` moves it from "to review" to the
+  note, found by the bank alert's post time, and announces it only while
+  Covault is off screen. With the WebView gone nothing can correct the guess,
+  so such a capture still reads "to review" until the app next runs.
+  `widgetLearnsOfAutoFiling.test.ts` pins it.
 
 - **The budget order comes from `app/lib/budgets/budgetOrder.ts`, not from the database.**
   `budgets` has no primary key and no sort column, and `loadUserBudgets` reads
