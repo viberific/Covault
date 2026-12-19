@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { parseNotificationText, moneySentence } from '../deviceTransactionParser';
+import { listenerWithholdsWidgetDelta } from '../../../../test/listenerWidgetGate';
 
 let seed = 42;
 const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF; return seed / 0x7FFFFFFF; };
@@ -170,6 +171,18 @@ describe('generated bank alerts', () => {
   it('never has the phone stay quiet about a purchase the app records', () => {
     const silenced = P.map(([text]) => text).filter(listenerStaysQuiet);
     expect([...new Set(silenced)]).toEqual([]);
+  });
+
+  it('never has the phone keep a purchase the app records off the widget', () => {
+    const withheld = P.map(([text]) => text).filter(listenerWithholdsWidgetDelta);
+    expect([...new Set(withheld)]).toEqual([]);
+  });
+
+  it('keeps every alert that is not spending off the widget', () => {
+    // Quiet alerts write no delta, and the parser-only refusals are held back
+    // from the widget too, so nothing here may be counted as spending.
+    const counted = N.filter(text => !listenerStaysQuiet(text) && !listenerWithholdsWidgetDelta(text));
+    expect([...new Set(counted)]).toEqual([]);
   });
 
   it('has the phone stay quiet about most alerts that are not spending', () => {

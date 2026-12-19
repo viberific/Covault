@@ -270,12 +270,13 @@ const BILL_NOTICE_PHRASES = [
  * accounts ("to your TD Visa", "to your savings account"). And an alert that
  * moves money FROM one account type TO another.
  *
- * Not mirrored to the native listener, which therefore still announces these.
- * That is the safe direction: the worst it costs is a notification for
- * something that never reaches Review.
+ * Not mirrored into the native listener's QUIET verdict, so it still announces
+ * these — the safe direction. It IS mirrored into the listener's widget gate
+ * (parserRefusesForWidget), so none of them is added to the home-screen widget
+ * as spending. parserOnlyRefusalsOnWidget.test.ts holds the copies identical.
  */
-const ACCOUNT_WORDS = 'chequing|checking|savings|tfsa|rrsp|fhsa|resp|line of credit|credit card|visa|mastercard|amex|account';
-const OWN_ACCOUNT_TYPES = 'chequing|checking|savings|tfsa|rrsp|fhsa|resp';
+export const ACCOUNT_WORDS = 'chequing|checking|savings|tfsa|rrsp|fhsa|resp|line of credit|credit card|visa|mastercard|amex|account';
+export const OWN_ACCOUNT_TYPES = 'chequing|checking|savings|tfsa|rrsp|fhsa|resp';
 const OWN_ACCOUNT_VENDOR = new RegExp(
   `^(?:(?:your|my)\\s+(?:[\\w'-]+\\s+){0,3}?(?:${ACCOUNT_WORDS})\\b|(?:${OWN_ACCOUNT_TYPES})(?:\\s+account)?$)`,
   'i',
@@ -283,7 +284,7 @@ const OWN_ACCOUNT_VENDOR = new RegExp(
 // The destination has to be unmistakably the user's: "to your ..." or a bare
 // account type ("to Savings"). "to John's account" is somebody else's, and an
 // e-Transfer there is real spending.
-const ACCOUNT_TO_ACCOUNT = new RegExp(
+export const ACCOUNT_TO_ACCOUNT = new RegExp(
   `\\bfrom\\s+(?:your\\s+|my\\s+)?(?:[\\w'-]+\\s+){0,2}?(?:${ACCOUNT_WORDS})\\b.{0,60}?`
   + `\\bto\\s+(?:(?:your|my)\\s+(?:[\\w'-]+\\s+){0,2}?(?:${ACCOUNT_WORDS})|(?:${OWN_ACCOUNT_TYPES}))\\b`,
   'i',
@@ -302,16 +303,18 @@ const ACCOUNT_TO_ACCOUNT = new RegExp(
  * receipt routinely mentions the next date too — "You were charged $10.99.
  * Your plan renews on Jan 3" — and that one is a real charge.
  *
- * Not mirrored to the native listener, which therefore still announces these.
- * That is the safe direction: the worst it costs is a notification for
- * something that never reaches Review.
+ * Not mirrored into the native listener's QUIET verdict, so it still announces
+ * these — the safe direction. Mirrored into its widget gate, like the
+ * own-account rules above.
  */
-const FUTURE_CHARGE_PHRASES = [
+// FUTURE_CHARGE_PHRASES_BEGIN
+export const FUTURE_CHARGE_PHRASES = [
   'is due', 'is scheduled', 'scheduled for', 'will be processed', 'will be charged',
   'will be withdrawn', 'will be debited', 'upcoming payment', 'upcoming charge',
   'renews on', 'will renew', 'coming up',
 ];
-const MONEY_ALREADY_MOVED = /\b(?:you\s+(?:just\s+)?(?:spent|paid|were charged)|(?:was|were|has been|have been)\s+(?:charged|made|approved|posted|processed|completed)|purchase of [$\d][^.]*\bat\b)/;
+// FUTURE_CHARGE_PHRASES_END
+export const MONEY_ALREADY_MOVED = /\b(?:you\s+(?:just\s+)?(?:spent|paid|were charged)|(?:was|were|has been|have been)\s+(?:charged|made|approved|posted|processed|completed)|purchase of [$\d][^.]*\bat\b)/;
 
 /**
  * "at <merchant>" up to the end of its sentence. Removed before the stop
@@ -347,18 +350,19 @@ export function moneySentence(lower: string): string {
 /**
  * An e-Transfer coming FROM someone. One going out says "to"; "from your
  * chequing account" is the user's own money leaving, so it is excluded.
- * Not mirrored — the listener still announces these, the safe direction.
+ * Not mirrored into the listener's quiet verdict — it still announces these,
+ * the safe direction — but mirrored into its widget gate.
  */
 /**
  * A transfer INTO one of the user's own accounts: "Your recurring transfer of
  * $100.00 to Savings ran today", "Transfer of $300.00 to your TFSA". Needs a
  * transfer word, so "a purchase at SAVINGS PLUS" is not caught by it.
  */
-const TRANSFER_TO_OWN_ACCOUNT = new RegExp(
+export const TRANSFER_TO_OWN_ACCOUNT = new RegExp(
   `\\b(?:transfer|transferred|moved|contribution)\\b.{0,40}?\\bto\\s+(?:your\\s+|my\\s+)?(?:${OWN_ACCOUNT_TYPES})\\b`,
 );
 
-const INCOMING_E_TRANSFER = /\be-?transfer\s+(?:of\s+[a-z]{0,3}\$[\d,.]+\s+)?from\s+(?!your\b|my\b)/;
+export const INCOMING_E_TRANSFER = /\be-?transfer\s+(?:of\s+[a-z]{0,3}\$[\d,.]+\s+)?from\s+(?!your\b|my\b)/;
 
 const amountRegex = /(?<!\w)(?:\$|cad\s*)\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:[.,]([0-9]{1,2}))?(?!\w)|(?<!\w)([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))(?!\w)/gi;
 

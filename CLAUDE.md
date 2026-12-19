@@ -439,7 +439,12 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   gated on the same `captureQuietly` flag as the notification;
   `widgetQuietCaptures.test.ts`, `quietIncomeAlerts.test.ts` and
   `quietNonSpendingAlerts.test.ts` hold them together, the latter two also
-  pinning the listener's phrase lists to the parser's own.
+  pinning the listener's phrase lists to the parser's own. The refusals that
+  live in the parser only (below) are ALSO kept off the widget, by
+  `parserRefusesForWidget` — a widget-only check, so those alerts are still
+  announced: a card payment to "your TD Visa" or a move to savings was putting
+  the month thousands into the red on the home screen.
+  `parserOnlyRefusalsOnWidget.test.ts` pins the copies and the placement.
 
 - **The setup flow's instructions have to survive leaving the app.** Every step
   hands the screen to Android's Settings, where none of Covault's text exists
@@ -482,7 +487,7 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   Three refusals deliberately live in the parser only: money between the
   user's own accounts, a charge still to come (refused only when nothing says
   money already moved), and an e-Transfer arriving. The listener announcing
-  those is the safe direction. `bankAlertCorpus.test.ts` (285 alerts) and
+  those is the safe direction; it still never adds them to the widget. `bankAlertCorpus.test.ts` (285 alerts) and
   `bankAlertGenerator.test.ts` (4,500 generated) hold the parser to all of it,
   and the generator also proves the listener never goes quiet on a purchase.
 

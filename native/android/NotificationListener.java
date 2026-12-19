@@ -1068,6 +1068,79 @@ public class NotificationListener extends NotificationListenerService {
         return !containsAny(lower, GO_PHRASES) && !containsAny(lower, WEAK_GO_PHRASES);
     }
 
+    // ── Refusals that reach the widget only ────────────────────────────
+    //
+    // The parser refuses five more kinds of alert than the quiet verdict
+    // above knows about: a refund, money moved between the user's own
+    // accounts (paying their own card included), a charge that is still to
+    // come, an e-Transfer arriving, and an alert with no spending word and no
+    // dollar sign. The listener still ANNOUNCES these — that stays the safe
+    // direction for a notification — but it was also adding each one to the
+    // widget as spending, where it stayed until the app was next opened: a
+    // $2,000 card payment or a $5,000 move to savings put the month thousands
+    // into the red on the home screen while the app, once opened, threw the
+    // alert away.
+    //
+    // Consulted for the widget delta and nothing else. Getting it wrong in
+    // the strict direction costs a widget that is a few hours behind on one
+    // purchase, which the next snapshot repairs; getting it wrong the other way
+    // is the bug this exists to fix. The patterns and the phrase list are
+    // copies of the parser's own; parserOnlyRefusalsOnWidget.test.ts fails the
+    // build if they drift.
+
+    // FUTURE_CHARGE_PHRASES_BEGIN
+    private static final String[] FUTURE_CHARGE_PHRASES = {
+        "is due", "is scheduled", "scheduled for", "will be processed", "will be charged",
+        "will be withdrawn", "will be debited", "upcoming payment", "upcoming charge",
+        "renews on", "will renew", "coming up",
+    };
+    // FUTURE_CHARGE_PHRASES_END
+
+    // PARSER_ONLY_PATTERNS_BEGIN
+    private static final String MONEY_ALREADY_MOVED = "\\b(?:you\\s+(?:just\\s+)?(?:spent|paid|were charged)|(?:was|were|has been|have been)\\s+(?:charged|made|approved|posted|processed|completed)|purchase of [$\\d][^.]*\\bat\\b)";
+    private static final String ACCOUNT_TO_ACCOUNT = "\\bfrom\\s+(?:your\\s+|my\\s+)?(?:[\\w'-]+\\s+){0,2}?(?:chequing|checking|savings|tfsa|rrsp|fhsa|resp|line of credit|credit card|visa|mastercard|amex|account)\\b.{0,60}?\\bto\\s+(?:(?:your|my)\\s+(?:[\\w'-]+\\s+){0,2}?(?:chequing|checking|savings|tfsa|rrsp|fhsa|resp|line of credit|credit card|visa|mastercard|amex|account)|(?:chequing|checking|savings|tfsa|rrsp|fhsa|resp))\\b";
+    private static final String TRANSFER_TO_OWN_ACCOUNT = "\\b(?:transfer|transferred|moved|contribution)\\b.{0,40}?\\bto\\s+(?:your\\s+|my\\s+)?(?:chequing|checking|savings|tfsa|rrsp|fhsa|resp)\\b";
+    private static final String INCOMING_E_TRANSFER = "\\be-?transfer\\s+(?:of\\s+[a-z]{0,3}\\$[\\d,.]+\\s+)?from\\s+(?!your\\b|my\\b)";
+    // PARSER_ONLY_PATTERNS_END
+
+    // The parser refuses a payee that is one of the user's own accounts
+    // ("Your TD Visa"), but it reads the payee with its own vendor extractor,
+    // which this service does not have. This is the same account wording, read
+    // where such an alert puts it: after a payment or transfer verb and "to",
+    // in the same sentence (the decimal point of an amount does not end one).
+    // A verb is required, so "was charged to your credit card" — a real
+    // purchase — is not caught. Pinned against the parser's purchase corpus.
+    // OWN_ACCOUNT_PAYEE_BEGIN
+    private static final String OWN_ACCOUNT_PAYEE = "\\b(?:payment|paid|transfer|transferred|sent|moved)\\b(?:[^.]|\\.\\d){0,30}?\\bto\\s+(?:your|my)\\s+(?:[\\w'-]+\\s+){0,3}?(?:chequing|checking|savings|tfsa|rrsp|fhsa|resp|line of credit|credit card|visa|mastercard|amex|account)\\b";
+    // OWN_ACCOUNT_PAYEE_END
+
+    private static final Pattern MONEY_ALREADY_MOVED_RE = Pattern.compile(MONEY_ALREADY_MOVED);
+    private static final Pattern ACCOUNT_TO_ACCOUNT_RE = Pattern.compile(ACCOUNT_TO_ACCOUNT, Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRANSFER_TO_OWN_ACCOUNT_RE = Pattern.compile(TRANSFER_TO_OWN_ACCOUNT);
+    private static final Pattern INCOMING_E_TRANSFER_RE = Pattern.compile(INCOMING_E_TRANSFER);
+    private static final Pattern OWN_ACCOUNT_PAYEE_RE = Pattern.compile(OWN_ACCOUNT_PAYEE);
+    private static final Pattern DOLLAR_AMOUNT_RE = Pattern.compile("[$\u00A3\u20AC]\\s?\\d");
+
+    /**
+     * True when the parser will turn this alert into no spending, for a reason
+     * the quiet verdict does not cover. Decides the widget delta only.
+     */
+    static boolean parserRefusesForWidget(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
+        // A refund never adds spending: it strikes an old purchase through,
+        // or is dropped when there is none to strike.
+        if (containsAny(lower, REFUND_PHRASES)) return true;
+        if (containsAny(lower, FUTURE_CHARGE_PHRASES) && !MONEY_ALREADY_MOVED_RE.matcher(lower).find()) return true;
+        if (ACCOUNT_TO_ACCOUNT_RE.matcher(lower).find()) return true;
+        if (TRANSFER_TO_OWN_ACCOUNT_RE.matcher(lower).find()) return true;
+        if (OWN_ACCOUNT_PAYEE_RE.matcher(lower).find()) return true;
+        if (INCOMING_E_TRANSFER_RE.matcher(lower).find()) return true;
+        // No spending word and no dollar sign: the parser's last refusal.
+        boolean hasGo = containsAny(lower, GO_PHRASES) || containsAny(lower, WEAK_GO_PHRASES);
+        return !hasGo && !DOLLAR_AMOUNT_RE.matcher(text).find();
+    }
+
     // Keywords that indicate a transaction notification (not just a promo)
     private static final String[] TRANSACTION_KEYWORDS = {
         "purchase", "transaction", "charged", "spent", "paid", "payment",
@@ -1521,9 +1594,14 @@ public class NotificationListener extends NotificationListenerService {
         // delta written for a copy that is about to be discarded would show the
         // purchase twice on the home screen until the app was next opened. The
         // widget is merely slower for email captures; it is never wrong.
+        //
+        // And nothing the parser refuses for a reason the quiet verdict does
+        // not know — a refund, a move between the user's own accounts, a charge
+        // still to come, an e-Transfer arriving. See parserRefusesForWidget.
         if (!fromScan && fromMonitored && !fromEmail && amount != null && !captureQuietly) {
             try {
-                if (WidgetDeltaStore.recordDelta(this, amount, vendor, sbn.getPostTime())) {
+                if (!parserRefusesForWidget(fullText)
+                        && WidgetDeltaStore.recordDelta(this, amount, vendor, sbn.getPostTime())) {
                     // The redraw that counts up to the new figures rather than
                     // cutting to them, when the screen is on to see it.
                     CovaultWidgetProvider.updateAllForCapture(this);
