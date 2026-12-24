@@ -29,6 +29,7 @@ const STOP_PHRASES = [
   'invested', 'portfolio',
   'you saved', 'order to buy', 'order to sell', 'recurring buy', 'you bought $', 'was filled',
   'order filled',
+  'solde', 'relevé',
 ];
 // STOP_PHRASES_END
 
@@ -57,6 +58,7 @@ const STOP_PHRASES = [
 // REFUND_PHRASES_BEGIN
 const REFUND_PHRASES = [
   'refund', 'reversal', 'reversed', 'credited', 'credit of', 'cashback',
+  'rembours',
 ];
 // REFUND_PHRASES_END
 
@@ -140,6 +142,7 @@ const INCOME_PHRASES = [
   ' paid you ', 'you got $', 'has arrived', 'have arrived',
   'you got ca$', 'you got us$',
   'was deposited', 'were deposited',
+  'vous avez reçu', 'virement reçu', 'a été déposé',
 ];
 // INCOME_PHRASES_END
 
@@ -158,7 +161,7 @@ const INCOME_PHRASES = [
 // NON_FINANCIAL_PATTERNS_BEGIN
 const NON_FINANCIAL_PATTERNS: RegExp[] = [
   // Crypto price alerts: "ETH is down 5.06%", "BTC trading at $45k"
-  /\b(?:ETH|BTC|SOL|ADA|DOT|DOGE|XRP|MATIC|AVAX|LINK|LTC|USDT|USDC|BNB|SHIB)\b.*?\b(?:up|down|trading|price|market|rally|crash|surge|drop|gain|loss|fell|rose|climb)/i,
+  /(?<!\bat )\b(?:ETH|BTC|SOL|ADA|DOT|DOGE|XRP|MATIC|AVAX|LINK|LTC|USDT|USDC|BNB|SHIB)\b.*?\b(?:up|down|trading|price|market|rally|crash|surge|drop|gain|loss|fell|rose|climb)/i,
   /\b(?:is\s+)?trading\s+at\b/i,
   /\bmarket\s+cap\b/i,
   /\bprice\s+alert\b/i,
@@ -171,6 +174,34 @@ const NON_FINANCIAL_PATTERNS: RegExp[] = [
   /\b(?:new\s+feature|update\s+available|what'?s\s+new)\b/i,
 ];
 // NON_FINANCIAL_PATTERNS_END
+
+/**
+ * Wording around a charge that decides how the lists above and below are read.
+ *
+ * Each list is matched as plain words anywhere in the alert, and a real
+ * purchase can hold any of them: in the shop's name (Failed State Brewing, Sol
+ * Market), or in the sentence after the charge ("Your free trial ended. You
+ * were charged $14.99", "You can request a refund within 30 days", "Your
+ * budget: $300 left"). Those purchases were refused, or read as refunds.
+ *
+ *   PLAINLY_BOUGHT       money left the account, so no promo or price-alert
+ *                        pattern applies.
+ *   SHOP_NAMED_A_FAILURE a shop whose name opens with a word for a failed charge.
+ *   BOUGHT_AT_A_SHOP     the sentence with the money is a purchase, so what
+ *                        comes after it is the bank adding something.
+ *   AFTERTHOUGHT         a later sentence about what could happen, or a reward.
+ *   EARNED_TOO           cashback earned on the purchase in the same sentence.
+ *
+ * Mirrored in native/android/NotificationListener.java, which has to reach the
+ * same verdict; quietNonSpendingAlerts.test.ts holds them identical.
+ */
+// CHARGE_CONTEXT_BEGIN
+export const PLAINLY_BOUGHT = /\b(?:you\s+(?:just\s+)?(?:spent|paid|were\s+charged)\s+[a-z]{0,3}[$£€]\s?\d|card\s+was\s+charged|(?:a|your)\s+(?:purchase|transaction)\s+of\s+[a-z]{0,3}[$£€]\s?[\d.,]+\s+was)|(?<!\b(?:save|get|earn|win|off|to|extra)\s)[$£€]\s?[\d.,]+\s+with\s+(?:visa|mastercard|amex|debit|interac)\b/;
+export const SHOP_NAMED_A_FAILURE = /(?:\b(?:at|to|from)\s+(?:the\s+)?(?:failed|rejected|declined)\s+(?!(?:due|because|on|for|by|as|and|at|your|payments?|transactions?|purchases?|charges?|transfers?|attempts?|cards?|debits?|withdrawals?|deposits?)\b)(?=[a-z])|(?:^|[:.]\s)(?:the\s+)?(?:failed|rejected|declined)\s+(?!(?:due|because|on|for|by|as|and|at|your|payments?|transactions?|purchases?|charges?|transfers?|attempts?|cards?|debits?|withdrawals?|deposits?)\b)(?=[^.$]{2,40}\byou\s+(?:just\s+)?spent\b))/g;
+export const BOUGHT_AT_A_SHOP = /(?:\byou\s+(?:(?:just\s+)?spent|were\s+charged)\s+[a-z]{0,3}[$£€]\s?[\d.,]+\s+(?:at|with|by)\b|\b(?:purchase|transaction|charged)\b.{0,80}?\bat\b|[$£€]\s?[\d.,]+\s+(?:spent\s+)?at\s|[$£€]\s?[\d.,]+\s+with\s+(?:visa|mastercard|amex|debit|interac)\b|\bmerchant:.{1,60}?\bamount:)/;
+export const AFTERTHOUGHT = /\b(?:if|can|could|may|eligible|policy|cash-?\s?back|rewards?|points)\b/;
+export const EARNED_TOO = /\band\s+(?:you\s+)?(?:have\s+)?(?:earned|got|received)\s+(?:[a-z]{0,3}[$£€]\s?[\d.,]+\s+(?:in\s+)?)?cashback\b/g;
+// CHARGE_CONTEXT_END
 
 /**
  * Wording that means the money never actually left the account.
@@ -202,6 +233,7 @@ const FAILED_CHARGE_PHRASES = [
   'was cancelled', 'was canceled', 'has been cancelled', 'has been canceled',
   'payment returned', 'returned unpaid',
   'has expired', 'was not accepted',
+  'refusé', 'a échoué', 'annulé',
 ];
 // FAILED_CHARGE_PHRASES_END
 
@@ -347,6 +379,28 @@ export function moneySentence(lower: string): string {
 }
 // MONEY_SENTENCE_END
 
+/** Where bill-notice phrases count: not after a purchase has been stated. */
+export function noticeScope(lower: string): string {
+  const sentence = moneySentence(lower);
+  if (!BOUGHT_AT_A_SHOP.test(sentence)) return lower;
+  return lower.slice(0, lower.indexOf(sentence) + sentence.length);
+}
+
+/**
+ * Where refund phrases count. After a purchase, a later sentence still counts
+ * ("It was refunded.") unless it is only about what could happen or about a
+ * reward, and cashback earned on the purchase is not a refund of it.
+ */
+export function refundScope(lower: string): string {
+  if (!BOUGHT_AT_A_SHOP.test(moneySentence(lower))) return lower;
+  const upToMoney = noticeScope(lower);
+  const later = lower
+    .slice(upToMoney.length)
+    .split(/(?<=[.!?])\s/)
+    .filter((sentence) => !AFTERTHOUGHT.test(sentence));
+  return `${upToMoney} ${later.join(' ')}`.replace(EARNED_TOO, ' ');
+}
+
 /**
  * An e-Transfer coming FROM someone. One going out says "to"; "from your
  * chequing account" is the user's own money leaving, so it is excluded.
@@ -364,7 +418,13 @@ export const TRANSFER_TO_OWN_ACCOUNT = new RegExp(
 
 export const INCOMING_E_TRANSFER = /\be-?transfer\s+(?:of\s+[a-z]{0,3}\$[\d,.]+\s+)?from\s+(?!your\b|my\b)/;
 
-const amountRegex = /(?<!\w)(?:\$|cad\s*)\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:[.,]([0-9]{1,2}))?(?!\w)|(?<!\w)([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))(?!\w)/gi;
+/** A figure with a currency sign on either side of it. */
+const CURRENCY_AMOUNT = /[$£€]\s?\d|\d\s?[$€]/;
+
+/** "45,67 $" and "1 234,56 $": the sign last and a comma before the cents. */
+const frenchAmountRegex = /(?<![\d.,])([0-9]{1,3}(?:[ \u00A0\u202F][0-9]{3})*|[0-9]+),([0-9]{2})\s?[$€]/g;
+
+const amountRegex = /(?<!\w)(?:\$|£|€|cad\s*)\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:[.,]([0-9]{1,2}))?(?!\w)|(?<!\w)([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)(?:\.([0-9]{2}))(?!\w)/gi;
 
 export interface ParsedNotification {
   isOutgoing: boolean;
@@ -455,6 +515,13 @@ function stripEmoji(text: string): string {
 
 export function findAllAmounts(text: string): AmountCandidate[] {
   const candidates: AmountCandidate[] = [];
+  for (const match of text.matchAll(frenchAmountRegex)) {
+    const value = Number.parseFloat(`${match[1].replace(/\s/g, '')}.${match[2]}`);
+    if (value > 0) {
+      candidates.push({ value, startIndex: match.index, endIndex: match.index + match[0].length });
+    }
+  }
+  if (candidates.length > 0) return candidates;
   for (const match of text.matchAll(amountRegex)) {
     // Groups 1,2 = currency-prefixed ($X or CAD X): whole, decimals
     // Groups 3,4 = bare number with explicit .XX decimals: whole, decimals
@@ -467,7 +534,7 @@ export function findAllAmounts(text: string): AmountCandidate[] {
     const start = match.index || 0;
     const rawMatch = match[0] || '';
     const prevChar = start > 0 ? text[start - 1] : '';
-    const hasCurrencyMarker = /^\s*(?:\$|cad\s*)/i.test(rawMatch);
+    const hasCurrencyMarker = /^\s*(?:\$|£|€|cad\s*)/i.test(rawMatch);
     const hasExplicitDecimals = Boolean(match[2] || match[4]);
 
     // Ignore store/terminal IDs (e.g. #5028) and bare integers that are
@@ -501,7 +568,7 @@ export function pickAmount(candidates: AmountCandidate[], tLower: string): numbe
     // $1,234.56 after a $12.00 purchase" puts both words inside each
     // other's wide window.
     const near = tLower.slice(Math.max(0, c.startIndex - 20), Math.min(tLower.length, c.endIndex + 20));
-    if (/balance|available|limit/.test(near)) score -= 4;
+    if (/balance|available|limit|budget:|\bleft\b/.test(near)) score -= 4;
     if (outgoingHints.test(near)) score += 3;
     if (score > bestScore) {
       bestScore = score;
@@ -715,6 +782,13 @@ function extractVendorRaw(text: string, isRefund?: boolean): { name: string; gue
   // Vendor character class used across patterns:
   // ASCII alphanumeric + common punctuation + accented Latin (À–ÿ) + space + hyphen
   // NOTE: hyphen must appear last in the class bracket to be literal, not a range marker
+
+  // ── Pattern 0: "45,67 $ chez VENDOR" ─────────────────────────────────────
+  // Only straight after the amount, because Chez is also how shops are named.
+  const chezMatch = t.match(
+    /[$€]\s+chez\s+([A-Za-z0-9&'./#\u00C0-\u00FF -]{2,60}?)(?=\s+(?:avec|le|sur|au|par|a\s+été)\s|\.\s|[,!]|\.?$)/i,
+  );
+  if (chezMatch) return { name: trimVendorTail(chezMatch[1].trim()), guessed: false };
 
   // ── Pattern 1: "... at VENDOR ..." ────────────────────────────────────────
   // Used by TD, RBC, BMO, CIBC, Scotiabank, Desjardins, and many others.
@@ -1163,7 +1237,7 @@ export function parseNotificationText(text: string): ParsedNotification {
   // ── Early rejection: non-financial notifications ──
   // Reject crypto price alerts, promotional content, marketing, etc. before
   // any amount parsing to avoid false positives on dollar amounts in promos.
-  if (NON_FINANCIAL_PATTERNS.some(p => p.test(t))) {
+  if (!PLAINLY_BOUGHT.test(tLower) && NON_FINANCIAL_PATTERNS.some(p => p.test(t))) {
     return {
       isOutgoing: false,
       recurrence: 'One-time',
@@ -1184,16 +1258,20 @@ export function parseNotificationText(text: string): ParsedNotification {
   const hasStrongGo = GO_PHRASES.some(p => tLower.includes(p));
   const hasWeakGo = WEAK_GO_PHRASES.some(p => tLower.includes(p));
   const hasGo = hasStrongGo || hasWeakGo;
-  const hasRefund = REFUND_PHRASES.some(p => tLower.includes(p));
+  const refundText = refundScope(tLower);
+  const hasRefund = REFUND_PHRASES.some(p => refundText.includes(p));
   const hasPreAuth = PRE_AUTH_PHRASES.some(p => tLower.includes(p))
     || PRE_AUTH_PATTERNS.some(p => p.test(tLower));
   const hasSettlement = SETTLEMENT_PHRASES.some(p => tLower.includes(p));
   const hasIncome = INCOME_PHRASES.some(p => tLower.includes(p));
-  const hasFailedCharge = FAILED_CHARGE_PHRASES.some(p => tLower.includes(p));
-  const hasBillNotice = BILL_NOTICE_PHRASES.some(p => tLower.includes(p));
+  const outcomeText = tLower.replace(SHOP_NAMED_A_FAILURE, ' ');
+  const hasFailedCharge = FAILED_CHARGE_PHRASES.some(p => outcomeText.includes(p));
+  const noticeText = noticeScope(tLower);
+  const hasBillNotice = BILL_NOTICE_PHRASES.some(p => noticeText.includes(p));
   const amountCandidates = findAllAmounts(t);
   // Pounds and euros read the same way: "£3.20 at Greggs" is a purchase.
-  const hasDollarSign = /[$£€]\s?\d/.test(t);
+  // French banks write the sign after it: "45,67 $ chez METRO".
+  const hasDollarSign = CURRENCY_AMOUNT.test(t);
   // Read from the original text, not the lowercased copy: the symbols this
   // looks for have no case, but the three-letter codes are matched
   // case-insensitively anyway and the raw text is what the badge quotes back.
@@ -1350,7 +1428,14 @@ export function parseNotificationText(text: string): ParsedNotification {
   }
 
   let recurrence: ParsedNotification['recurrence'] = 'One-time';
-  if (/biweekly|bi-weekly|every two weeks|every 2 weeks|fortnight/.test(tLower)) {
+  // Read as whole words, and never out of the shop's own name. "pad" inside
+  // "Pad Thai House", "Ipad" and "Notepad", "mo." inside "Promo." and the
+  // names Monthly Magazine Stand and Subscription Box each made a one-off
+  // purchase repeat every month from then on. cleanVendor has already taken a
+  // trailing "monthly" off the name, so "NETFLIX MONTHLY" still says monthly.
+  const besideTheShop = cleanedVendor.length >= 3 ? t.split(cleanedVendor).join(' ') : t;
+  const cadence = besideTheShop.toLowerCase();
+  if (/\b(?:biweekly|bi-weekly|every two weeks|every 2 weeks|fortnight(?:ly)?)\b/.test(cadence)) {
     recurrence = 'Biweekly';
   } else if (
     // Read before the monthly test, not after: an annual plan is routinely
@@ -1362,13 +1447,17 @@ export function parseNotificationText(text: string): ParsedNotification {
     // Twice a year is a cadence the app does not have, and calling it yearly
     // would leave the second charge of every pair unexpected — worse than
     // leaving the row one-time, which at least says nothing it cannot back up.
-    /yearly|annually|annual|per year|per annum|\/yr|\/year/.test(tLower) &&
-    !/semi-?annual|bi-?annual|semi-?yearly/.test(tLower)
+    /\b(?:yearly|annually|annual|per year|per annum)\b|\/(?:yr|year)\b/.test(cadence) &&
+    !/semi-?annual|bi-?annual|semi-?yearly/.test(cadence)
   ) {
     recurrence = 'Yearly';
-  } else if (/monthly|every month|per month|\/mo|mo\./.test(tLower)) {
+  } else if (/\b(?:monthly|every month|per month)\b|(?:\/|\d\s?)mo(?:nth)?\b/.test(cadence)) {
     recurrence = 'Monthly';
-  } else if (/recurring|recur|subscription|autopay|auto-pay|preauthorized|pre-authorized|pad/.test(tLower)) {
+  } else if (
+    /\b(?:recurring|recurs?|subscription|autopay|auto-pay|pre-?authorized)\b/.test(cadence)
+    // The bank's own abbreviation for a pre-authorized debit, always capitals.
+    || /\bPAD\b/.test(besideTheShop)
+  ) {
     recurrence = 'Monthly';
   }
 

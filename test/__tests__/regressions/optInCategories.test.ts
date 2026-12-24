@@ -225,7 +225,7 @@ describe('the offline guess knows the three new kinds', () => {
         { id: 'cat-other', name: 'Other' },
       ],
       aiSuggestedCategory: 'Other',
-      merchantText: 'TST* LA CARNITA',
+      merchantNames: ['TST* LA CARNITA'],
       hiddenCategoryIds: ['cat-restaurants'],
     });
 

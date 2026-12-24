@@ -5,6 +5,7 @@ import path from 'node:path';
 // public. A folder entry is named without its index file extension.
 export const appPublicEntries = new Set([
   'app/components/Auth',
+  'app/components/common/AccountUnreachable',
   'app/components/common/AmountInput',
   'app/components/common/CalendarPicker',
   'app/components/common/CardWrapper',

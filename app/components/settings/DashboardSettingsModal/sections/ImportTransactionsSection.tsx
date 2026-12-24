@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { restFetch } from '../../../../lib/api/apiHelpers';
+import { fetchAllRows } from '../../../../lib/api/fetchAllRows';
 import { parseImportedAmount } from '../../../../lib/money/importedAmount';
 import {
   parseImportDate,
@@ -95,6 +96,9 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
       const amountIdx = headers.indexOf('amount');
       const categoryIdx = headers.indexOf('category');
       const recurrenceIdx = headers.indexOf('recurrence');
+      // Only in a file Covault wrote. See csvExport.ts.
+      const splitCategoryIdx = headers.indexOf('splitcategory');
+      const splitAmountIdx = headers.indexOf('splitamount');
 
       const budgetMap = new Map<string, string>(budgets.map((b) => [b.name.toLowerCase(), b.name]));
       const validRecurrences = new Set(['one-time', 'biweekly', 'monthly', 'yearly']);
@@ -109,6 +113,8 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
         type: string;
         is_projected: boolean;
         source: string;
+        split_budget?: string | null;
+        split_amount?: number | null;
       }> = [];
 
       const errors: string[] = [];
@@ -168,6 +174,13 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
           continue;
         }
 
+        // A share that cannot be read leaves the purchase whole in its first
+        // category, which is what the dashboard draws for one too.
+        const splitBudget = budgetMap.get((cols[splitCategoryIdx] ?? '').toLowerCase());
+        const splitAmount = parseImportedAmount(cols[splitAmountIdx] ?? '');
+        const isSplit = splitBudget !== undefined && splitBudget !== budgetName && recur === 'One-time'
+          && splitAmount !== null && splitAmount > 0 && splitAmount < amount;
+
         rows.push({
           user_id: userId,
           vendor: vendor.trim(),
@@ -181,6 +194,7 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
           // notification-inserted and executor-spawned rows of the same
           // vendor+amount.
           source: 'import',
+          ...(isSplit ? { split_budget: splitBudget, split_amount: splitAmount } : {}),
         });
       }
 
@@ -195,17 +209,16 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
       // — adds only what is missing. If this read fails nothing is imported:
       // importing blind is exactly how the duplicates used to happen.
       const dates = rows.map((row) => row.date).sort();
-      const existingRes = await restFetch(
-        `/transactions?select=date,vendor,amount&user_id=eq.${userId}` +
-          `&date=gte.${dates[0]}&date=lte.${dates[dates.length - 1]}`,
+      const existing = await fetchAllRows<ImportComparable>(
+        `/transactions?select=*&user_id=eq.${userId}` +
+          `&date=gte.${dates[0]}&date=lte.${dates[dates.length - 1]}&order=date.asc,id.asc`,
       );
-      if (!existingRes.ok) {
+      if (!existing.ok) {
         setStatus('error');
         setMessage('Couldn’t check which of these are already in Covault, so nothing was imported. Try again.');
         return;
       }
-      const existing = (await existingRes.json()) as ImportComparable[];
-      const newRows = withoutExistingRows(rows, Array.isArray(existing) ? existing : []);
+      const newRows = withoutExistingRows(rows, existing.rows);
       const alreadyThere = rows.length - newRows.length;
 
       const skippedText = [
@@ -216,7 +229,11 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
       // Insert in batches of 100
       let insertedCount = 0;
       for (let i = 0; i < newRows.length; i += 100) {
-        const batch = newRows.slice(i, i + 100);
+        const slice = newRows.slice(i, i + 100);
+        // Rows sent together have to carry the same columns.
+        const batch = slice.some((row) => row.split_budget)
+          ? slice.map((row) => ({ split_budget: null, split_amount: null, ...row }))
+          : slice;
         const res = await restFetch(`/transactions`, {
           method: 'POST',
           body: JSON.stringify(batch),
@@ -262,6 +279,7 @@ const ImportTransactionsSection: React.FC<ImportTransactionsSectionProps> = ({
         ref={fileInputRef}
         type="file"
         accept=".csv,text/csv"
+        aria-label="CSV file to import"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];

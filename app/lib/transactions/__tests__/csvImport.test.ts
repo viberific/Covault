@@ -40,6 +40,38 @@ describe('reading the dates in an imported file', () => {
     expect(parseImportDate('31/02/2026', 'day-first')).toBeNull();
     expect(parseImportDate('soon', 'month-first')).toBeNull();
     expect(parseImportDate('12345', 'month-first')).toBeNull();
+    expect(parseImportDate('20261340', 'month-first')).toBeNull();
+  });
+
+  it.each([
+    ['2026-12-01T00:00:00Z', '2026-12-01'],
+    ['2026-12-01T00:00:00.000Z', '2026-12-01'],
+    ['2026-12-01 00:00:00', '2026-12-01'],
+    ['2026-12-01T18:30:00', '2026-12-01'],
+    ['20261201', '2026-12-01'],
+    ['1-Dec-26', '2026-12-01'],
+    ['1 December 2026', '2026-12-01'],
+    ['Tue, Dec 1st, 2026', '2026-12-01'],
+  ])('reads %s as the day it says', (written, day) => {
+    expect(parseImportDate(written, 'month-first')).toBe(day);
+  });
+
+  it('turns a real moment into the day it was here', () => {
+    // Built from the local clock, so it holds in whatever zone this runs in.
+    const evening = new Date(2026, 11, 1, 21, 15);
+    expect(parseImportDate(evening.toISOString(), 'month-first')).toBe('2026-12-01');
+  });
+
+  it('reads a two-digit year in the order the file proves', () => {
+    const order = resolveDateOrder(['12/1/26', '12/25/26']);
+    expect(order).toEqual({ order: 'month-first' });
+    expect(parseImportDate('12/1/26', 'month-first')).toBe('2026-12-01');
+    expect('error' in resolveDateOrder(['12/1/26'])).toBe(true);
+  });
+
+  it('refuses a date that leaves its year to be guessed', () => {
+    expect(parseImportDate('Dec 1', 'month-first')).toBeNull();
+    expect(parseImportDate('26/12/01', 'day-first')).toBeNull();
   });
 });
 
@@ -65,5 +97,13 @@ describe('importing a file a second time', () => {
       { date: '2026-03-04', vendor: 'Blue Door Cafe', amount: 4.5 },
       { date: '2026-03-05', vendor: 'Safeway', amount: 82.13 },
     ]);
+  });
+
+  it('knows a split purchase, whole or listed as its two shares by an older export', () => {
+    const held = [{ date: '2026-03-04', vendor: 'Superstore', amount: 67.5, split_amount: 27.5 }];
+    const row = (amount: number) => ({ date: '2026-03-04', vendor: 'Superstore', amount });
+    expect(withoutExistingRows([row(67.5)], held)).toEqual([]);
+    expect(withoutExistingRows([row(40), row(27.5)], held)).toEqual([]);
+    expect(withoutExistingRows([row(40)], held)).toEqual([row(40)]);
   });
 });

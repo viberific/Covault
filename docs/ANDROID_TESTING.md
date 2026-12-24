@@ -82,7 +82,7 @@ the other scenarios, permissions and safe preference seeding.
 ## Read the results
 
 GitHub uploads `android-emulator-results-<run id>-<attempt>` even when a step
-fails, retaining it for three days. Local results default to
+fails, retaining it for 14 days. Local results default to
 `android-e2e-results/`:
 
 - `run-state.txt` names the last stage and its exit status.

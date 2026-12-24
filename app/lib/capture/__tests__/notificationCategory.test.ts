@@ -12,7 +12,7 @@ describe('chooseNotificationFallbackCategory', () => {
     expect(chooseNotificationFallbackCategory({
       availableCategories: CATEGORIES,
       aiSuggestedCategory: 'transport',
-      merchantText: 'TST* LA CARNITA',
+      merchantNames: ['TST* LA CARNITA'],
     })).toEqual({
       kind: 'ai',
       category: { id: 'cat-transport', name: 'Transport' },
@@ -23,7 +23,7 @@ describe('chooseNotificationFallbackCategory', () => {
     expect(chooseNotificationFallbackCategory({
       availableCategories: CATEGORIES,
       aiSuggestedCategory: 'Other',
-      merchantText: 'TST* LA CARNITA',
+      merchantNames: ['TST* LA CARNITA'],
     })).toEqual({
       kind: 'signal',
       category: { id: 'cat-restaurants', name: 'Restaurants' },
@@ -35,7 +35,7 @@ describe('chooseNotificationFallbackCategory', () => {
     expect(chooseNotificationFallbackCategory({
       availableCategories: CATEGORIES,
       aiSuggestedCategory: 'Other',
-      merchantText: 'TST* LA CARNITA',
+      merchantNames: ['TST* LA CARNITA'],
       hiddenCategoryIds: ['cat-restaurants'],
     })).toEqual({
       kind: 'ai',
@@ -47,7 +47,7 @@ describe('chooseNotificationFallbackCategory', () => {
     expect(chooseNotificationFallbackCategory({
       availableCategories: CATEGORIES,
       aiSuggestedCategory: 'Dining out',
-      merchantText: 'TST* LA CARNITA',
+      merchantNames: ['TST* LA CARNITA'],
     })).toMatchObject({
       kind: 'signal',
       category: { id: 'cat-restaurants', name: 'Restaurants' },
@@ -58,7 +58,7 @@ describe('chooseNotificationFallbackCategory', () => {
     expect(chooseNotificationFallbackCategory({
       availableCategories: CATEGORIES,
       aiSuggestedCategory: 'Unknown',
-      merchantText: 'ACME HARDWARE',
+      merchantNames: ['ACME HARDWARE'],
     })).toEqual({
       kind: 'fallback',
       category: { id: 'cat-other', name: 'Other' },

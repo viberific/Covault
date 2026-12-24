@@ -70,6 +70,33 @@ export const resolveBudgetNameForInsert = (
   );
 };
 
+const systemCategoryNameById = new Map(
+  SYSTEM_CATEGORIES.map(category => [String(category.id), normalizeBudgetName(category.name)]),
+);
+
+/**
+ * Whether two budget ids are the same budget.
+ *
+ * One budget goes by two ids: a row mapped from the database carries the
+ * starter category's own id, while the loaded budgets list and the edit form
+ * say `budget:<name>`. Comparing the ids themselves read every edit of a
+ * purchase, the amount alone included, as a change of category.
+ */
+export const isSameBudget = (
+  a: string | null | undefined,
+  b: string | null | undefined,
+  budgets: { id: string; name: string }[] = [],
+): boolean => {
+  const nameOf = (id: string | null | undefined): string => {
+    if (!id) return '';
+    const listed = budgets.find(budget => budget.id === id)?.name;
+    if (listed) return normalizeBudgetName(listed);
+    return systemCategoryNameById.get(id)
+      ?? normalizeBudgetName(id.replace(/^budget:/, '').replace(/-/g, ' '));
+  };
+  return nameOf(a) === nameOf(b);
+};
+
 export const resolveBudgetIdFromRow = (row: any): string | null => {
   const budgetRaw = row.Budget || row.budget;
   if (budgetRaw) {

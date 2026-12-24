@@ -58,7 +58,7 @@ The new workflow has read-only repository permissions, does not persist Git
 credentials and does not receive production secrets. It installs a separate,
 test-only app and bank helper on a fresh emulator. Tests use a synthetic local
 vault. Airplane mode and disabled Wi-Fi/data prevent external device traffic
-during app tests. Artifacts contain only test data and expire after three days.
+during app tests. Artifacts contain only test data and expire after 14 days.
 
 These choices limit access and exposure. They do not remove the upstream audit
 findings. Physical-device services, production login, actual bank apps and live

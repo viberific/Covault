@@ -51,7 +51,10 @@ function response(data: unknown, status = 200): Response {
 function matches(row: Record<string, unknown>, params: URLSearchParams): boolean {
   for (const [key, value] of params) {
     if (value.startsWith('eq.') && String(row[key]) !== value.slice(3)) return false;
-    if (value.startsWith('in.(') && !value.slice(4, -1).split(',').includes(String(row[key]))) return false;
+    if (value.startsWith('in.(')) {
+      const listed = value.slice(4, -1).split(',').map(item => item.replace(/^"(.*)"$/, '$1'));
+      if (!listed.includes(String(row[key]))) return false;
+    }
     if (value.startsWith('gte.') && String(row[key]) < value.slice(4)) return false;
     if (value.startsWith('ilike.') && String(row[key]).toLowerCase() !== value.slice(6).toLowerCase()) return false;
   }

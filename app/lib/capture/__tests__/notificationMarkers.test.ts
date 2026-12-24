@@ -7,6 +7,7 @@ function markerStore() {
   const reviewQueue: string[] = [];
   const store: NotificationMarkerStore = {
     isProcessed: vi.fn((key) => processed.has(key)),
+    processedKeysStartingWith: vi.fn((prefix) => [...processed].filter((key) => key.startsWith(prefix))),
     markProcessed: vi.fn((key) => { processed.add(key); }),
     isRejected: vi.fn((key) => rejected.has(key)),
     markRejected: vi.fn((key) => { rejected.add(key); }),

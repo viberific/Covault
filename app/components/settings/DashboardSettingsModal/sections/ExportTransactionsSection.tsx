@@ -5,7 +5,7 @@ import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Transaction, BudgetCategory } from '../../../../types';
 import { parseLocalDate, getLocalToday, toLocalIsoDay } from '../../../../lib/time/dateUtils';
-import { isRefund } from '../../../../lib/transactions/refundMatching';
+import { transactionsToCsv, transactionsToExport } from '../../../../lib/transactions/csvExport';
 import CalendarPicker from '../../../common/CalendarPicker';
 import SettingsCard from '../../../common/SettingsCard';
 import SectionHeader from '../../../common/SectionHeader';
@@ -32,57 +32,26 @@ const ExportTransactionsSection: React.FC<ExportTransactionsSectionProps> = ({
 
   const [startDate, setStartDate] = useState(thirtyDaysAgo);
   const [endDate, setEndDate] = useState(today);
-  const [exported, setExported] = useState(false);
+  // What the finished export did, shown on the button for two seconds.
+  const [exported, setExported] = useState('');
+  const [problem, setProblem] = useState('');
   const [calendarOpen, setCalendarOpen] = useState<'start' | 'end' | null>(null);
 
+  const toExport = useMemo(
+    () => transactionsToExport(transactions, startDate, endDate),
+    [transactions, startDate, endDate],
+  );
+  const filteredCount = toExport.length;
+
+  const showOutcome = (message: string) => {
+    setProblem('');
+    setExported(message);
+    setTimeout(() => setExported(''), 2000);
+  };
+
   const handleExport = async () => {
-    const start = new Date(startDate + 'T00:00:00');
-    const end = new Date(endDate + 'T23:59:59');
-
-    const filtered = transactions.filter((tx) => {
-      const txDate = parseLocalDate(tx.date);
-      return txDate >= start && txDate <= end && !tx.is_projected && !isRefund(tx);
-    });
-
-    if (filtered.length === 0) {
-      return;
-    }
-
-    // Sort by date ascending
-    filtered.sort(
-      (a, b) => parseLocalDate(a.date).getTime() - parseLocalDate(b.date).getTime(),
-    );
-
-    const escapeCSV = (value: string): string => {
-      if (
-        value.includes(',') ||
-        value.includes('"') ||
-        value.includes('\n')
-      ) {
-        return '"' + value.replace(/"/g, '""') + '"';
-      }
-      return value;
-    };
-
-    const budgetMap = new Map(budgets.map((b) => [b.id, b.name]));
-
-    const headers = ['Date', 'Vendor', 'Amount', 'Category', 'Recurrence', 'Label'];
-    const rows = filtered.map((tx) => [
-      // YYYY-MM-DD, not the phone's own date format. A locale date is
-      // ambiguous the moment the file leaves the phone — 03/04/2026 is March
-      // in one country and April in the next — and the import screen read a
-      // day-first file back with the day and month swapped, or refused it.
-      escapeCSV(tx.date.slice(0, 10)),
-      escapeCSV(tx.vendor),
-      escapeCSV(tx.amount.toFixed(2)),
-      escapeCSV(tx.budget_id ? (budgetMap.get(tx.budget_id) || tx.budget_id) : ''),
-      escapeCSV(tx.recurrence || 'One-time'),
-      escapeCSV(tx.label || ''),
-    ]);
-
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join(
-      '\r\n',
-    );
+    if (toExport.length === 0) return;
+    const csvContent = transactionsToCsv(toExport, budgets);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const fileName = `covault-transactions-${startDate}-to-${endDate}.csv`;
@@ -100,6 +69,7 @@ const ExportTransactionsSection: React.FC<ExportTransactionsSectionProps> = ({
           directory: Directory.Documents,
           encoding: Encoding.UTF8,
         });
+        showOutcome('Saved to Documents');
       } catch (docErr) {
         // Directory.Documents may not be available on all devices – fall
         // back to writing to Cache and opening the system share sheet.
@@ -122,13 +92,15 @@ const ExportTransactionsSection: React.FC<ExportTransactionsSectionProps> = ({
             files: [uriResult.uri],
             dialogTitle: 'Save or share CSV',
           });
+          showOutcome('Shared');
         } catch (shareErr) {
-          // User cancelled share or an unexpected error
           log.warn('[ExportCSV] Share fallback failed:', shareErr);
+          // Closing the share sheet is a choice, not a failure.
+          if (!/cancel/i.test(String((shareErr as Error)?.message ?? shareErr))) {
+            setProblem('The file wasn’t saved. Try exporting again.');
+          }
         }
       }
-      setExported(true);
-      setTimeout(() => setExported(false), 2000);
       return;
     }
 
@@ -143,18 +115,8 @@ const ExportTransactionsSection: React.FC<ExportTransactionsSectionProps> = ({
     link.remove();
     URL.revokeObjectURL(url);
 
-    setExported(true);
-    setTimeout(() => setExported(false), 2000);
+    showOutcome('Downloaded');
   };
-
-  const filteredCount = useMemo(() => {
-    const start = new Date(startDate + 'T00:00:00');
-    const end = new Date(endDate + 'T23:59:59');
-    return transactions.filter((tx) => {
-      const txDate = parseLocalDate(tx.date);
-      return txDate >= start && txDate <= end && !tx.is_projected && !isRefund(tx);
-    }).length;
-  }, [transactions, startDate, endDate]);
 
   return (
     <SettingsCard id="settings-export-container">
@@ -228,12 +190,16 @@ const ExportTransactionsSection: React.FC<ExportTransactionsSectionProps> = ({
             <path d="M20 6L9 17l-5-5" />
           </svg>
         )}
-        {exported
-          ? 'Downloaded!'
-          : filteredCount === 0
-            ? 'No Transactions'
-            : `Export ${filteredCount} Transaction${filteredCount !== 1 ? 's' : ''}`}
+        {exported || (filteredCount === 0
+          ? 'No Transactions'
+          : `Export ${filteredCount} Transaction${filteredCount !== 1 ? 's' : ''}`)}
       </button>
+
+      {problem && (
+        <p role="alert" className="mt-3 text-[11px] font-medium text-rose-500 dark:text-rose-400">
+          {problem}
+        </p>
+      )}
     </SettingsCard>
   );
 };

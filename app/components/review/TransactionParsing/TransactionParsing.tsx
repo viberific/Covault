@@ -48,9 +48,6 @@ async function changedRowCount(res: Response): Promise<number> {
   }
 }
 
-/** Delay (ms) after scanning to allow notification processing before reloading data */
-const SCAN_PROCESSING_DELAY_MS = 2000;
-
 type ReviewWriteOutcome = 'success' | 'rejected' | 'unknown';
 
 function prefersReducedMotion(): boolean {
@@ -100,7 +97,8 @@ interface TransactionParsingProps {
   hiddenCategories?: string[];
   userId?: string;
   onRefreshNotifications?: () => Promise<void>;
-  onReloadTransactions?: (userId: string) => Promise<void>;
+  /** `ids` re-reads those purchases alone. */
+  onReloadTransactions?: (userId: string, options?: { ids?: string[] }) => Promise<void>;
   onClearEntered?: () => void;
   /** Delete a transaction by ID. Used by the soft-dup badge to remove the
    *  similar older transaction when the user confirms a duplicate. */
@@ -117,14 +115,14 @@ interface TransactionParsingProps {
   /** The partner's name, so a borrowed suggestion can say whose rule it is. */
   partnerName?: string;
   /** Delete a vendor override. */
-  onDeleteVendorOverride?: (overrideId: string) => void;
-  /** Persist and update local state for a vendor category rule. */
-  onSetVendorCategory: (vendorName: string, categoryId: string) => void | Promise<void>;
+  onDeleteVendorOverride?: (overrideId: string) => void | Promise<boolean>;
+  /** Persist and update local state for a vendor category rule. Resolves whether it was saved. */
+  onSetVendorCategory: (vendorName: string, categoryId: string) => void | Promise<void | boolean>;
   /** Persist and update local state for a vendor display name. */
   onSetProperName: (vendorName: string, properName: string) => void | Promise<void>;
   /** Combine several of a chain's own rules into one — see chainVendorKeys.ts.
-   *  Resolves false when nothing was changed, so the card can say so rather
-   *  than confirm a combine that did not happen. */
+   *  Resolves what actually happened, so the card can say so rather than
+   *  confirm a combine that did not. */
   /**
    * The app walkthrough is on this page. Every card starts open, including
    * the capture-source picker, which is otherwise shut on arrival.
@@ -135,7 +133,7 @@ interface TransactionParsingProps {
     removeIds: string[];
     chainRoot: string;
     alreadyCanonical: boolean;
-  }) => Promise<boolean>;
+  }) => Promise<import('../../../lib/vendors/useVendorOverrides').CombineOutcome>;
   /** Raise a transient toast — used for the Undo offered after filing a row. */
   onToast?: (toast: Toast) => void;
 }
@@ -375,13 +373,13 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
   );
 
   // ── "Not a transaction" flow ──
-  // Creates a notification_rule (so future matches are skipped) and
-  // deletes the row. Both ops are independent; if one fails the other
-  // still runs and we log a warning.
+  // Creates a notification_rule (so future matches are skipped), then deletes
+  // the row. In that order, and only if the rule was saved: the row is the one
+  // place its alert's text is kept, and deleting it anyway left nothing to try
+  // again with while the next alert like it was captured as before.
   const handleMarkNotTransaction = useCallback(
     async (tx: Transaction, ruleType: NotATxRuleType) => {
       if (!userId) return;
-      clearCaptureNotificationForRows([tx]);
       // Covault's own bookkeeping is stripped before the text becomes a rule.
       // The markers exist only on stored rows; an incoming notification never
       // carries one, so a pattern that included them could never match anything
@@ -390,20 +388,27 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
         stripFuelHoldMarker(tx.raw_notification),
       ).trim();
       if (rulePattern) {
-        try {
-          await createNotificationRule({
-            pattern: rulePattern,
-            pattern_type: ruleType,
-          });
-        } catch (err) {
+        const rule = await createNotificationRule({
+          pattern: rulePattern,
+          pattern_type: ruleType,
+        }).catch((err: unknown) => {
           log.warn('[TransactionParsing] failed to create skip rule:', err);
+          return null;
+        });
+        if (!rule) {
+          onToast?.({
+            tone: 'error',
+            message: `The rule to skip alerts like this wasn’t saved, so ${tx.vendor} is still in Review. Try again.`,
+          });
+          return;
         }
       }
+      clearCaptureNotificationForRows([tx]);
       if (onDeleteTransaction) {
         await onDeleteTransaction(tx.id);
       }
     },
-    [userId, createNotificationRule, onDeleteTransaction],
+    [userId, createNotificationRule, onDeleteTransaction, onToast],
   );
 
   // ── Caught-transaction triage (Accept / Change / Create rule) ──
@@ -438,7 +443,7 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       if (outcome !== 'success') {
         onToast?.({ tone: 'error', message: reviewWriteFailureMessage('file', outcome, 1) });
         // Reloaded anyway, so the list shows what the database actually holds.
-        if (userId) await onReloadTransactions?.(userId);
+        if (userId) await onReloadTransactions?.(userId, { ids: [txId] });
         return outcome;
       }
       // The notification for this purchase says "tap to review", and the
@@ -449,7 +454,7 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       // the list and the badge already say so; a notification that reappears
       // after being dealt with is worse than one that does not.
       void dismissCaptureNotification(txId);
-      if (userId) await onReloadTransactions?.(userId);
+      if (userId) await onReloadTransactions?.(userId, { ids: [txId] });
       return 'success';
     },
     [userId, onReloadTransactions, onToast],
@@ -483,7 +488,7 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       if (results.some((ok) => !ok)) {
         onToast?.({ tone: 'error', message: 'Couldn’t undo that — the purchase is still filed.' });
       }
-      if (userId) await onReloadTransactions?.(userId);
+      if (userId) await onReloadTransactions?.(userId, { ids: rows.map((row) => row.id) });
     },
     [userId, onReloadTransactions, onToast],
   );
@@ -549,25 +554,31 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       const snapshot = txs.map((tx) => ({ id: tx.id, budget: budgetNameOf(tx) }));
       const idList = txs.map((tx) => `"${tx.id.replace(/"/g, '')}"`).join(',');
       let outcome: ReviewWriteOutcome = 'unknown';
+      // What the database filed, not what was asked: it leaves out a purchase
+      // that is gone, and answers with success all the same.
+      let filed = 0;
       try {
         const res = await restFetch(`/transactions?id=in.(${idList})`, {
           method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
+          headers: { Prefer: 'return=representation' },
           body: JSON.stringify(buildFilePayload()),
         });
-        outcome = res.ok ? 'success' : 'rejected';
+        filed = res.ok ? await changedRowCount(res) : 0;
+        outcome = filed > 0 ? 'success' : 'rejected';
       } catch (err) {
         log.warn('[TransactionParsing] bulk accept failed:', err);
       }
       if (outcome !== 'success') {
         onToast?.({ tone: 'error', message: reviewWriteFailureMessage('file', outcome, txs.length) });
-        if (userId) await onReloadTransactions?.(userId);
+        if (userId) await onReloadTransactions?.(userId, { ids: txs.map((tx) => tx.id) });
         return false;
       }
       clearCaptureNotificationForRows(txs);
-      if (userId) await onReloadTransactions?.(userId);
+      if (userId) await onReloadTransactions?.(userId, { ids: txs.map((tx) => tx.id) });
       onToast?.({
-        message: `Filed ${txs.length} transactions`,
+        message: filed < txs.length
+          ? `Filed ${filed} of ${txs.length} purchases. The rest are no longer in Covault.`
+          : `Filed ${filed} ${filed === 1 ? 'purchase' : 'purchases'}`,
         tone: 'info',
         action: {
           label: 'Undo',
@@ -697,21 +708,39 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       // up earlier and had every reason to keep.
       const alreadyKnown = existingRulesFor(tx.vendor).some((r) => r.categoryId === budgetId);
 
+      let learned = false;
       try {
-        await onSetVendorCategory(tx.vendor, budgetId);
+        learned = (await onSetVendorCategory(tx.vendor, budgetId)) !== false;
       } catch (err) {
         log.warn('[TransactionParsing] learn rule failed:', err);
       }
+      const previousBudget = budgetNameOf(tx);
       // A failed filing has already said so; "Learned" on top of it would
       // bury the one message the user needs.
       if ((await fileCaughtTransaction(tx.id, name ? { budget: name } : {})) !== 'success') return false;
 
       if (alreadyKnown) return true;
 
+      // The purchase is filed and the lesson is not. Saying "Learned" here is
+      // how a shop came to be asked about again and again.
+      if (!learned) {
+        onToast?.({
+          message: `Filed ${tx.vendor} as ${name ?? ''}. The rule wasn’t saved, so the next one will ask again.`,
+          tone: 'info',
+          subject: { transactionId: tx.id, vendor: tx.vendor },
+          action: {
+            label: 'Undo',
+            run: () => { void restoreCaughtTransactions([{ id: tx.id, budget: previousBudget }]); },
+          },
+        });
+        return true;
+      }
+
       // Undo takes back the RULE only, and deliberately leaves the transaction
       // filed where the user just put it. Those are two different intentions —
       // "don't remember this" is the common one, and reverting their
-      // categorisation as well would be a surprise.
+      // categorisation as well would be a surprise. The button says which of
+      // the two it does; as "Undo" it looked like it had put the purchase back.
       //
       // The override's id is resolved at undo time, not now: the insert
       // completes asynchronously and its temp id is swapped for the real one,
@@ -724,7 +753,7 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
         tone: 'info',
         subject: { transactionId: tx.id, vendor: tx.vendor },
         action: {
-          label: 'Undo',
+          label: 'Forget rule',
           run: () => {
             const match = vendorOverridesRef.current.find(
               (vo) =>
@@ -785,11 +814,9 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
   // Default no-op for vendor override deletion when not provided
   const handleDeleteVendorOverride = useCallback(
     (overrideId: string) => {
-      if (onDeleteVendorOverride) {
-        onDeleteVendorOverride(overrideId);
-      } else {
-        log.warn('[TransactionParsing] onDeleteVendorOverride not provided; cannot delete', overrideId);
-      }
+      if (onDeleteVendorOverride) return onDeleteVendorOverride(overrideId);
+      log.warn('[TransactionParsing] onDeleteVendorOverride not provided; cannot delete', overrideId);
+      return undefined;
     },
     [onDeleteVendorOverride],
   );
@@ -817,45 +844,6 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
     [onSetProperName],
   );
 
-  // When notifications are enabled, trigger a scan and reload data
-  // after a short delay so newly processed notifications appear.
-  const prevEnabled = React.useRef(enabled);
-  const reloadTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scanCancelledRef = React.useRef(false);
-  useEffect(() => {
-    const wasEnabled = prevEnabled.current;
-    prevEnabled.current = enabled;
-    scanCancelledRef.current = false;
-
-    if (!wasEnabled && enabled) {
-      // Notifications were just enabled — refresh after scan has time to process
-      (async () => {
-        try {
-          if (onRefreshNotifications) {
-            await onRefreshNotifications();
-          }
-          if (scanCancelledRef.current) return;
-          reloadTimeoutRef.current = setTimeout(async () => {
-            if (scanCancelledRef.current) return;
-            if (onReloadTransactions && userId) {
-              await onReloadTransactions(userId);
-            }
-          }, SCAN_PROCESSING_DELAY_MS);
-        } catch (e) {
-          log.error('[TransactionParsing] refresh after enable failed:', e);
-        }
-      })();
-    }
-
-    return () => {
-      scanCancelledRef.current = true;
-      if (reloadTimeoutRef.current != null) {
-        clearTimeout(reloadTimeoutRef.current);
-        reloadTimeoutRef.current = null;
-      }
-    };
-  }, [enabled, onRefreshNotifications, onReloadTransactions, userId]);
-
   // ── Clear handlers ──
   //
   // Neither of these deletes anything. Both only flip the flag that decides
@@ -881,13 +869,13 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
     }
     if (outcome !== 'success') {
       onToast?.({ tone: 'error', message: reviewWriteFailureMessage('file', outcome, rows.length) });
-      await onReloadTransactions?.(userId);
+      await onReloadTransactions?.(userId, { ids: rows.map((tx) => tx.id) });
       return;
     }
     for (const tx of rows) void dismissCaptureNotification(String(tx.id));
     clearCaptureNotificationForRows(rows);
     onClearEntered?.();
-    await onReloadTransactions?.(userId);
+    await onReloadTransactions?.(userId, { ids: rows.map((tx) => tx.id) });
   }, [userId, onClearEntered, onReloadTransactions, onToast]);
 
   // The "Filed automatically" receipt has been read.
@@ -951,21 +939,16 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
     }
     if (outcome !== 'success') {
       onToast?.({ tone: 'error', message: reviewWriteFailureMessage('delete', outcome, rows.length) });
-      await onReloadTransactions?.(userId);
+      await onReloadTransactions?.(userId, { ids: rows.map((tx) => tx.id) });
       return;
     }
     // Only once they are really gone: a notification taken down for a row
     // that is still waiting leaves nothing pointing at it.
     for (const tx of rows) void dismissCaptureNotification(String(tx.id));
-    await onReloadTransactions?.(userId);
+    await onReloadTransactions?.(userId, { ids: rows.map((tx) => tx.id) });
   }, [userId, onReloadTransactions, onToast]);
 
   // ── Refresh handler ──
-  const followUpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (followUpTimerRef.current != null) clearTimeout(followUpTimerRef.current);
-  }, []);
-
   const handleRefresh = useCallback(async () => {
     if (isRefreshing) return;
     setIsRefreshing(true);
@@ -975,20 +958,13 @@ const TransactionParsing: React.FC<TransactionParsingProps> = ({
       }
       // scanActiveNotifications resolves immediately while notification events
       // are still moving through the AI pipeline, so show whatever has landed
-      // right away rather than holding the spinner on a fixed timer.
+      // right away rather than holding the spinner on a fixed timer. Slower
+      // ones put themselves on the list as each is recorded.
       if (onReloadTransactions && userId) {
         await onReloadTransactions(userId);
       }
     } finally {
       setIsRefreshing(false);
-      // Slower AI extractions land after the scan resolves. Pick them up in the
-      // background — the spinner is already gone, the list just fills in.
-      if (onReloadTransactions && userId) {
-        followUpTimerRef.current = setTimeout(() => {
-          followUpTimerRef.current = null;
-          void onReloadTransactions(userId);
-        }, 2500);
-      }
     }
   }, [isRefreshing, onRefreshNotifications, onReloadTransactions, userId]);
 

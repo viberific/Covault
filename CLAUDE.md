@@ -147,7 +147,9 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "my bank stopped being captured" | `app/lib/capture/bankingApps.ts` — `suggestUnknownBankApps`, surfaced in `app/components/notifications/NotificationSettings.tsx` |
 | "the gas amount is wrong" / "it says placeholder" | `app/lib/capture/fuelHold.ts` — hold detection, applied at step 6 of the processor and re-derived per row in `AIEnteredRow` |
 | "I have two rows for one tank of gas" | `app/lib/capture/fuelHoldReconcile.ts` — pairs a settled charge with the hold it replaces |
+| "the second coffee of the day wasn't recorded" | `REPEAT_ALERT_WINDOW_MS` in `app/lib/capture/captureChannel.ts` → `app/lib/capture/notificationMarkers.ts` — two identical alerts are told apart by when the bank posted them. See Invariants |
 | "I got a duplicate" | `app/lib/capture/notificationProcessor.ts` — dedup is steps 1, 2, 5 and the post-insert race recovery |
+| "my subscription is counted twice" / "deleting it didn't stop it" | `app/lib/transactions/recurringSeries.ts` — decides which saved rows are one series; the projection and the delete both ask it. See Invariants |
 | "recurring charges are duplicating / I keep deleting them" | `app/lib/transactions/projectedTransactions.ts` — recurring is display-only. Nothing writes recurring rows. See Invariants |
 | "a deposit / my pay showed up as spending" | `INCOME_PHRASES` in `app/lib/capture/deviceTransactionParser.ts`, mirrored into `native/android/NotificationListener.java` — the native listener has to know income on sight, or it announces the deposit and adds it to the widget hours before the parser rejects it |
 | "something that isn't spending got captured" (a deposit, a declined card, a statement reminder, a balance alert) | the four mirrored lists at the top of `app/lib/capture/deviceTransactionParser.ts` — `INCOME_PHRASES`, `FAILED_CHARGE_PHRASES`, `BILL_NOTICE_PHRASES`, and `STOP_PHRASES` vs `GO_PHRASES` — each copied into `native/android/NotificationListener.java`, because the listener has to reach the same verdict on sight or it announces the capture and adds it to the widget hours before the parser rejects it |
@@ -184,6 +186,9 @@ Requests arrive in plain language. Start here, not with a repo-wide search.
 | "the review list / badge is wrong" | `app/lib/capture/reviewQueue.ts` — the single definition of "waiting"; the list, badge and widget all read it |
 | "the widget's 'N auto-filed' note won't go away / never shows" | `WidgetDeltaStore` (`AUTO_FILED_NOTE_KEY`, added only for a capture the phone expects to file itself) → `onUserPresent` in `native/android/NotificationListener.java` (ends it 8 seconds after an unlock) and `MainActivity.onResume` (ends it when the app opens). See Invariants |
 | "the 'Auto filed while you were gone' card showed / didn't show" | `app/lib/capture/autoFiledWhileAway.ts` (a minute away, rows saved after leaving) → `app/components/Dashboard/useAutoFiledWhileAway.ts` → `AutoFiledWhileAwayModal.tsx` |
+| "it asks me to sign in when I have no signal" / "it's stuck loading" | `app/lib/auth/keptSession.ts` → `app/hooks/useAuthState.ts` → `app/hooks/useRetryAccountLoad.ts` → `app/components/common/AccountUnreachable.tsx`. See Invariants |
+| "the file I exported won't import" / "an import put in the wrong amounts" | `app/lib/transactions/csvExport.ts` → `app/lib/transactions/csvImport.ts` → `app/lib/money/importedAmount.ts` |
+| "my older purchases are missing" | `app/lib/api/fetchAllRows.ts` — the database answers with 1,000 rows at most and does not say it stopped. See Invariants |
 | "the widget is stale or wrong" | `app/lib/native/widgetSnapshot.ts` → `native/android/WidgetDeltaStore.java` → `native/android/WidgetRenderer.java` |
 | "the 'add widget' button in settings doesn't work" | `native/android/CovaultWidgetPlugin.java` (`isSupported` / `requestPinAppWidget`) → `app/components/settings/DashboardSettingsModal/sections/HomeScreenWidgetSection/HomeScreenWidgetSection.tsx` — the button is one of two routes and only ever shown once `isSupported` says the launcher can honour it; the other route is the written steps, unconditional and always correct |
 | "notifications look wrong / didn't arrive" | `app/lib/native/appNotifications.ts` (JS-posted) and `native/android/NotificationListener.java` (native, fires with app closed) |
@@ -363,6 +368,16 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   with `source: 'executor'` are left alone and are still skipped as projection
   sources.
 
+- **A subscription captured every month is one series, not one per row.**
+  `app/lib/transactions/recurringSeries.ts` joins rows that land where the
+  series was already expected, including at a new price, which then replaces
+  the old one from that day. Read separately, each captured month started its
+  own tail of expected charges. The projection and "delete this recurring
+  charge" must both go through it: if they disagree, a deleted series leaves a
+  row behind that brings it back. The projection runs to the end of the last
+  month the chart can show, not three months from today, or that month misses
+  its later charges. `recurringCountedOnce.test.ts` pins it.
+
 - **A recurring occurrence is counted from the series' first date, never from
   the occurrence before it.** `occurrenceAfter` in
   `app/lib/transactions/recurrence.ts` holds a charge on the 29th, 30th or 31st
@@ -505,6 +520,35 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   and an unpaired sweep drops a real expected one.
   `duplicateChargeDrift.test.ts` pins both.
 
+- **Two identical alerts are one purchase only if the bank posted them within
+  half an hour.** The second coffee of the day has the same shop, amount and
+  sentence as the first, so every check on wording alone dropped it without a
+  trace. The post time is recorded beside the key
+  (`app/lib/capture/notificationMarkers.ts`), and an alert with no post time
+  keeps the older, stricter rule. A lookalike a day or two away is saved and
+  marked as a possible duplicate, never refused.
+  `repeatPurchasesAreRecorded.test.ts` pins it.
+
+- **The on-device AI can raise a doubt, never throw a purchase away.** It is
+  wrong about "is this a purchase?" roughly one time in six. When the parser
+  has found a shop and an amount, a "no" from the model sends the capture to
+  Review. A model that is not downloaded or will not run throws, because a
+  returned "not a transaction" was remembered and the purchase was refused for
+  good. `aiAnswers.test.ts` and `unreadableCaptureIsNotRefused.test.ts` pin it.
+
+- **How a phrase is read depends on the words around the charge.** The patterns
+  between `CHARGE_CONTEXT_BEGIN` and `CHARGE_CONTEXT_END` in
+  `deviceTransactionParser.ts` decide when a declined, reminder or refund
+  phrase is about this charge and when it is a shop's name or the bank's next
+  sentence. They are mirrored in `NotificationListener.java`, and
+  `quietNonSpendingAlerts.test.ts` holds the two identical.
+
+- **A fuel hold needs a filling station's name as whole words, and a small
+  figure needs more than a corner shop.** ESSO inside "Espresso Bar" and FUEL
+  inside "Refuel Gym" each replaced a correct amount with $100. At chains that
+  also sell snacks, $1 is a dollar and only a round pump amount is a hold.
+  `fuelHold.test.ts` pins both.
+
 - **A processor prefix is only removed when there is a merchant behind it, and
   a resemblance is not permission to adopt another merchant's name.** Both
   halves of one capture the household could not explain: a $29.40 Google
@@ -515,8 +559,9 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   there was nothing behind the prefix, so the merchant became "Services", a
   word generic enough to collide with anything. It then did: the phone's
   vendor memory (step 5b) adopts a remembered merchant's NAME and its budget,
-  and "services" sits inside "eservices", which `fuzzyVendorMatch` accepts by
-  design so that "SQ *Bloom Cafe" and "Bloom Cafe" are one shop. The "prefer
+  and "services" sits inside "eservices", which `fuzzyVendorMatch` accepted at
+  the time (it compares whole words now) so that "SQ *Bloom Cafe" and "Bloom
+  Cafe" are one shop. The "prefer
   the same first word" guard written next to that lookup was only ever scored,
   never enforced, so a lone weak match still won. So `GENERIC_PROCESSOR_TAILS`
   keeps the processor's own name when the leftover names no merchant ("Google
@@ -725,8 +770,9 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   being filed that way; and two different merchants charging the same amount on
   the same day read as one purchase announced twice, so the second was dropped
   outright. The bar is now "the same merchant spelled differently": identical,
-  or one name starting the other, or the same first word with every word of the
-  shorter name accounted for. A one-word name has to match that word exactly,
+  or one name appearing in the other as whole words, or the same first word with
+  every word of the shorter name accounted for. Whole words matter: "Apple"
+  starts "Applebee's", and "services" ends "eservices". A one-word name has to match that word exactly,
   because it has nothing else to corroborate it — that is what stops "Pho"
   swallowing "Phoenix Store". Abbreviations are read by squeezing the vowels
   out ("AMZN" is Amazon), which reaches only an abbreviation that kept every
@@ -807,7 +853,10 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   (`CHAIN_NAME_WINS_RE`'s own members: Costco, Walmart, Loblaws, Sobeys,
   Safeway, No Frills, Superstore, Metro, Shoppers Drug Mart, Canadian Tire,
   Target, Whole Foods, Trader Joe's, Kroger, Publix, Aldi, Lidl, Wegmans,
-  IKEA), because those chains genuinely sell across categories at some
+  IKEA), and every chain whose name is an ordinary word or place (Indigo,
+  Westin, Winners, Staples, Chapters, Milestones, Marshalls, Fairmont). A prefix
+  rule matches anything that STARTS with it, so Westin also filed Westinghouse.
+  The first group is out because those chains genuinely sell across categories at some
   branches — Costco's gas bar is the proof: a household's own Costco rules
   are a real, correct split between Groceries and Transport, and a blanket
   "costco" rule would have silently forced the gas charge into whatever the
@@ -952,6 +1001,37 @@ Do not "clean these up". Each one was a real failure that cost real debugging.
   Covault is off screen. With the WebView gone nothing can correct the guess,
   so such a capture still reads "to review" until the app next runs.
   `widgetLearnsOfAutoFiling.test.ts` pins it.
+
+- **Offline is not signed out.** A sign-in has to be renewed over the network
+  every hour, and when that fails Supabase reports no session, exactly as it
+  does for somebody signed out, after about 25 seconds of retrying. The app used
+  to show the sign-in screen and throw away the remembered dashboard.
+  `keptSession.ts` reads the session that is still in storage, `useAuthState`
+  opens on it at once when it needs renewing, and only `SIGNED_OUT` clears
+  anything. The first-paint snapshot also carries what decided that the account
+  may use the app, but it may only ever let somebody IN: a lapsed trial is
+  judged on a fresh read, never a remembered one. A launch that could not read
+  the settings is tried again when the phone is back online or the app is
+  reopened. `openingWithoutAConnection.test.tsx` pins it.
+
+- **A capture re-reads its own row, not the household's history.**
+  `useCaptureRefresh` gathers what a batch of alerts changed and asks for those
+  ids; Review does the same after filing or deleting. `loadTransactions` turns
+  that into a whole read when one is already under way or the small one fails,
+  so an older answer cannot win. An alert that saved nothing reloads nothing.
+  `capturesReloadOnlyWhatChanged.test.tsx` and `historyLoadsWhole.test.tsx` pin
+  it.
+
+- **Reads of a whole history go through `fetchAllRows`.** PostgREST stops at
+  1,000 rows and answers 200 with no sign of it, so the oldest purchases were
+  missing from totals, renames and the import's duplicate check. The path needs
+  an `order` that ends in `id`, or pages can skip and repeat rows.
+
+- **A message may only claim what the database answered.** An update that
+  matched no row still answers 200 with an empty list, so counts come from the
+  rows returned. The button under "Learned X → Y" says "Forget rule", because
+  removing the rule leaves the purchase filed; Undo is kept for what it really
+  puts back. `messagesWaitForTheDatabase.test.tsx` pins it.
 
 - **The budget order comes from `app/lib/budgets/budgetOrder.ts`, not from the database.**
   `budgets` has no primary key and no sort column, and `loadUserBudgets` reads

@@ -57,7 +57,7 @@ describe('read back and cleared once the row is dealt with', () => {
   it('bulk-accepting clears every row in the batch', () => {
     const idx = PARSING.indexOf('const handleAcceptMany');
     expect(idx).toBeGreaterThan(-1);
-    const body = PARSING.slice(idx, idx + 1200);
+    const body = PARSING.slice(idx, idx + 1800);
     expect(body).toContain('clearCaptureNotificationForRows(txs)');
   });
 
@@ -71,7 +71,7 @@ describe('read back and cleared once the row is dealt with', () => {
   it('marking a row "not a transaction" clears it', () => {
     const idx = PARSING.indexOf('const handleMarkNotTransaction');
     expect(idx).toBeGreaterThan(-1);
-    const body = PARSING.slice(idx, idx + 500);
+    const body = PARSING.slice(idx, idx + 1500);
     expect(body).toContain('clearCaptureNotificationForRows([tx])');
   });
 });

@@ -60,7 +60,8 @@ export function useAnimatedNumber(
 ): number {
   const [value, setValue] = useState(target);
   const frameRef = useRef<number | null>(null);
-  const fromRef = useRef(target);
+  /** The figure on screen, frame by frame: where the next tween starts. */
+  const shownRef = useRef(target);
   const startedRef = useRef(false);
 
   useEffect(() => {
@@ -70,27 +71,27 @@ export function useAnimatedNumber(
     if (
       !startedRef.current ||
       prefersReducedMotion() ||
-      Math.abs(safeTarget - fromRef.current) < minDelta
+      Math.abs(safeTarget - shownRef.current) < minDelta
     ) {
       startedRef.current = true;
-      fromRef.current = safeTarget;
+      shownRef.current = safeTarget;
       setValue(safeTarget);
       return;
     }
 
-    const from = fromRef.current;
+    const from = shownRef.current;
     const startedAt = performance.now();
 
     const step = () => {
       const elapsed = performance.now() - startedAt;
       const next = tweenValue(from, safeTarget, elapsed, durationMs);
+      // Written on every frame, so a change that lands mid-count carries on
+      // from the figure being shown. It used to be taken from the last render
+      // that changed the target, which made the balance leap back towards an
+      // old total before counting to the new one.
+      shownRef.current = next;
       setValue(next);
-      if (elapsed < durationMs) {
-        frameRef.current = requestAnimationFrame(step);
-      } else {
-        frameRef.current = null;
-        fromRef.current = safeTarget;
-      }
+      frameRef.current = elapsed < durationMs ? requestAnimationFrame(step) : null;
     };
 
     frameRef.current = requestAnimationFrame(step);
@@ -100,14 +101,7 @@ export function useAnimatedNumber(
         cancelAnimationFrame(frameRef.current);
         frameRef.current = null;
       }
-      // Hand the next tween a truthful starting point even if this one was
-      // interrupted mid-flight, so a fast sequence of updates stays continuous
-      // instead of jumping back to the last settled value.
-      fromRef.current = value;
     };
-    // `value` is deliberately not a dependency — it changes every frame, and
-    // depending on it would restart the tween on each one.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, durationMs, minDelta]);
 
   return value;

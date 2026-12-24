@@ -10,11 +10,12 @@ import PageShell from '../common/PageShell';
 // d3 is only needed for the chart, so it loads as its own chunk rather than
 // as part of the entry bundle.
 const BudgetFlowChart = React.lazy(() => import('./BudgetFlowChart'));
+// Opened from Settings, and rarely.
+const GuidedTour = React.lazy(() => import('../tour'));
 import TransactionParsing, { quickFileChoicesByShop } from '../review';
 import TransactionActionModal from '../transactions/TransactionActionModal';
 import TransactionForm from '../transactions';
 import PremiumGate from '../subscription/PremiumGate';
-import GuidedTour from '../tour';
 import type { TourStage } from '../tour/tourSteps';
 import { compareBudgets } from '../../lib/budgets/budgetOrder';
 import FirstCaptureModal from '../notifications/FirstCaptureModal';
@@ -111,7 +112,7 @@ interface Props {
   onCheckForPartner?: () => Promise<{ linked: boolean; partnerName?: string }>;
   onUnlinkPartner: () => Promise<void>;
   onRefreshNotifications?: () => Promise<void>;
-  onReloadTransactions?: (userId: string) => Promise<void>;
+  onReloadTransactions?: (userId: string, options?: { ids?: string[] }) => Promise<void>;
   /** Raise a transient toast (used for the Undo after filing a captured row). */
   onToast?: (toast: Toast) => void;
 }
@@ -595,8 +596,8 @@ const Dashboard: React.FC<Props> = ({
   // The chart draws three months forward as well as three back, so it takes
   // EVERY projected occurrence rather than only this month's — otherwise the
   // right-hand half of the rail is a flat line at zero for months that already
-  // have known subscriptions in them. The projection stops three months out on
-  // its own, which is exactly the width of the rail.
+  // have known subscriptions in them. The projection ends with the last month the
+  // rail can show.
   const chartTransactions = useMemo(() => {
     const existingIds = new Set(normalizedTransactions.map((t) => t.id));
     const projectedAhead = projectedTransactions.filter(
@@ -1397,6 +1398,13 @@ const Dashboard: React.FC<Props> = ({
           onCheckForPartner={onCheckForPartner}
           budgets={state.budgets}
           transactions={normalizedTransactions}
+          report={{
+            budgets: state.user?.partnerId
+              ? budgetsForView(state.budgets, state.partnerBudgets ?? null, 'us')
+              : state.budgets,
+            monthlyIncome: householdIncome(state.user?.monthlyIncome || 0, state.partnerIncome),
+            partnerSummary: (state.partnerSummary as PartnerSummary | null) ?? null,
+          }}
           onClose={() => {
             setShowSettings(false);
             setSettingsTarget(undefined);
@@ -1507,16 +1515,18 @@ const Dashboard: React.FC<Props> = ({
           overlay swallows every tap, so nothing underneath can be triggered
           by accident. */}
       {showTour && (
-        <GuidedTour
-          surface="live"
-          onStage={handleTourStage}
-          onFinish={() => {
-            setShowTour(false);
-            // The tour left the app wherever its last step was — inside the
-            // settings menu, as it happens. Home is where it started.
-            goHome();
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <GuidedTour
+            surface="live"
+            onStage={handleTourStage}
+            onFinish={() => {
+              setShowTour(false);
+              // The tour left the app wherever its last step was — inside the
+              // settings menu, as it happens. Home is where it started.
+              goHome();
+            }}
+          />
+        </React.Suspense>
       )}
     </>
   );

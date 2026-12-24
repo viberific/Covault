@@ -16,7 +16,7 @@ import ExportTransactionsSection from './sections/ExportTransactionsSection';
 import ImportTransactionsSection from './sections/ImportTransactionsSection';
 import SmartNotificationsSection from './sections/SmartNotificationsSection';
 import OnDeviceAISection from './sections/OnDeviceAISection';
-import ReportSection from './sections/ReportSection';
+import ReportSection, { type ReportSectionProps } from './sections/ReportSection';
 import AppTourSection from './sections/AppTourSection';
 import { BudgetCategory, Transaction } from '../../../types';
 import PremiumGate from '../../subscription/PremiumGate';
@@ -62,6 +62,8 @@ export interface DashboardSettingsModalProps {
   onChangeBudgetMode: (mode: 'separate' | 'combined') => void;
   budgets: BudgetCategory[];
   transactions: Transaction[];
+  /** What the budget report measures the household's spending against. */
+  report: Pick<ReportSectionProps, 'budgets' | 'monthlyIncome' | 'partnerSummary'>;
   onClose: () => void;
   onUpdateSettings: (key: string, value: any) => void;
   onUpdateUserIncome: (income: number) => void;
@@ -93,6 +95,7 @@ const DashboardSettingsModal: React.FC<DashboardSettingsModalProps> = ({
   onChangeBudgetMode,
   budgets,
   transactions,
+  report,
   onClose,
   onUpdateSettings,
   onUpdateUserIncome,
@@ -311,9 +314,9 @@ const DashboardSettingsModal: React.FC<DashboardSettingsModalProps> = ({
           {/* Budget Report */}
           <div data-tour="settings-report">
           <ReportSection
-            budgets={budgets}
+            {...report}
             transactions={transactions}
-            monthlyIncome={user?.monthlyIncome || 0}
+            userId={user?.id}
             isSharedAccount={isSharedAccount}
           />
           </div>

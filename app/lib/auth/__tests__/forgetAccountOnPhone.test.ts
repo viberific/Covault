@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const clearAccountData = vi.fn(async () => {});
@@ -56,6 +58,18 @@ describe('signing out of the phone', () => {
     const waiting = JSON.parse(localStorage.getItem('covault_capture_handoff') || '[]');
     expect(waiting.map((row: { ownerId: string }) => row.ownerId)).toEqual(['alex', 'sam']);
   });
+});
+
+// The Android half cannot run here, so its list is read instead. Each of these
+// names a shop, an amount or a category belonging to the account that left.
+it('clears every account record the phone keeps outside the app', () => {
+  const java = readFileSync(resolve(__dirname, '../../../../native/android/CovaultNotificationPlugin.java'), 'utf8');
+  const method = java.split('public void clearAccountData(', 2)[1].split('@PluginMethod', 1)[0];
+  const cleared = [...method.matchAll(/\.remove\(\w+\.(\w+)\)/g)].map(([, key]) => key);
+  expect(cleared.sort()).toEqual([
+    'AUTO_FILED_NOTE_KEY', 'CAPTURE_LOG_PREF', 'CHOICES_KEY', 'DELTAS_KEY',
+    'RECURRING_CHARGES_KEY', 'RULES_KEY', 'SKIP_RULES_KEY', 'SNAPSHOT_KEY',
+  ]);
 });
 
 describe('deleting the account', () => {

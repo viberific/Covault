@@ -2,7 +2,9 @@ import type { Transaction } from '../../types';
 import { parseLocalDate } from '../time/dateUtils';
 import { daysApart, isSameCharge, SAME_CHARGE_DAY_TOLERANCE } from './duplicateCharge';
 import { collapseSplits } from './splitPurchase';
-import { addMonths, normalizeRecurrence, occurrenceAfter } from './recurrence';
+import { occurrenceAfter } from './recurrence';
+import { groupRecurringSeries, looksLikePriceChange, sameMerchantKey } from './recurringSeries';
+import { MONTHS_AFTER } from '../time/monthWindow';
 
 /**
  * Shape of the ids minted below: `projected-<source row id>-<YYYY-MM-DD>`.
@@ -49,22 +51,17 @@ function getTransactionBudgetId(tx: Transaction): string | undefined {
  * - Occurrences on or before today are included as spent (`is_projected:
  *   false`), in whichever month they fell — this one or an earlier one.
  * - Future occurrences stay projected until their date arrives.
- * - Project up to 3 months ahead as a rolling horizon.
+ * - Project to the end of the last month the rail can show, three ahead. It
+ *   used to stop three months from today, so the last month was missing every
+ *   charge due later in it than today's date, and its balance read too high.
  * - Display-only (never written to DB).
  *
- * IMPORTANT: Only the EARLIEST transaction per (vendor, amount) group is
- * used as a projection source. The recurring executor spawns new real
- * transactions from each template (e.g. a Jul 13 Fizz spawns Aug 13, Sep 13,
- * ...). Without this filter, the projection function would generate
- * duplicate Sep 13 / Oct 13 / ... entries from both the original Jul 13
- * template AND the executor-spawned Aug 13 row, causing the dashboard
- * "red block" (remainingMoney went hugely negative because projectedCurrentMonth
- * was summed twice per template). See commit ed14cc3 for the bug history.
- *
- * Executor-spawned rows are also skipped explicitly as a belt-and-suspenders:
- * if a future change ever stores the original template under source='executor',
- * the projection would still be correctly attributed to the manual/notification
- * source rather than chained.
+ * IMPORTANT: a series projects once, however many of its rows are saved. Each
+ * captured month of a subscription is itself marked recurring, and projecting
+ * from all of them counted every later month once per row, which took the
+ * dashboard hugely negative (commit ed14cc3). groupRecurringSeries decides
+ * which rows are one series; rows the removed executor wrote are never a
+ * source.
  */
 export function generateProjectedTransactions(
   base: Transaction[],
@@ -77,7 +74,7 @@ export function generateProjectedTransactions(
   const today = parsedToday && !Number.isNaN(parsedToday.getTime()) ? parsedToday : new Date();
   today.setHours(0, 0, 0, 0);
 
-  const horizon = addMonths(today, 3);
+  const horizon = new Date(today.getFullYear(), today.getMonth() + MONTHS_AFTER + 1, 0);
 
   // The saved rows an occurrence could turn out to be. Anything already
   // carrying a projected id is one of these, not a charge that happened.
@@ -97,80 +94,35 @@ export function generateProjectedTransactions(
     else realRowsByDay.set(isoDate, [index]);
   });
 
-  // Find the earliest transaction per (vendor, amount, recurrence, day) group.
-  // Only these are used as projection sources.
-  //
-  // Why include day-of-month in the key:
-  //   The user has two Fizz charges per month ($26.20 on the 13th and the
-  //   16th) — these are LEGITIMATE separate charges, not a single template
-  //   that was duplicated. Grouping by day-of-month keeps them as separate
-  //   projection sources so both get their own future series.
-  //
-  // Why include recurrence in the key:
-  //   A Monthly $50 Netflix and a separate Biweekly $50 Netflix (e.g. monthly
-  //   subscription + biweekly purchases) must also stay separate.
-  //
-  // Why a yearly charge keys on the month as well as the day:
-  //   Two annual charges of the same amount at the same merchant, one in March
-  //   and one in September, are two series a year apart — keyed on the day
-  //   alone they would collapse into one and the second would stop being
-  //   expected at all.
-  //
-  // Executor-spawned rows share the same (vendor, amount, recurrence, day)
-  // as their template, so they're automatically collapsed into the same group.
-  const earliestByKey = new Map<string, Transaction>();
-  for (const tx of base) {
-    if (tx.is_projected && String(tx.id || '').startsWith('projected-')) continue;
-    // Skip executor-spawned rows — they're already handled by the original
-    // template. Using them as a second source would double-project.
-    if (tx.source === 'executor') continue;
-    const recurrence = normalizeRecurrence(tx);
-    if (recurrence === 'one-time') continue;
-    const isoDay = toIsoDay(tx.date);
-    const dayKey = recurrence === 'yearly' ? isoDay.slice(5, 10) : isoDay.slice(8, 10);
-    const key = `${tx.vendor.toLowerCase().trim()}|${Number(tx.amount).toFixed(2)}|${recurrence}|${dayKey}`;
-    const existing = earliestByKey.get(key);
-    if (!existing) {
-      earliestByKey.set(key, tx);
-      continue;
-    }
-    const existingDate = parseLocalDate(toIsoDay(existing.date)).getTime();
-    const candidateDate = parseLocalDate(toIsoDay(tx.date)).getTime();
-    if (Number.isFinite(candidateDate) && candidateDate < existingDate) {
-      earliestByKey.set(key, tx);
-    }
-  }
-
   // Every occurrence the schedules produce, before asking which of them have
   // already happened — that question is answered against all of them at once,
   // in the pairing below.
   const candidates: Array<{ source: Transaction; date: string; isFuture: boolean }> = [];
 
-  for (const tx of earliestByKey.values()) {
-    const recurrence = normalizeRecurrence(tx);
-    if (recurrence === 'one-time') continue;
+  for (const { recurrence, prices } of groupRecurringSeries(base)) {
+    for (const { source, endsBefore } of prices) {
+      // Local midnight. `new Date("YYYY-MM-DD")` parses as UTC, which lands on
+      // the previous day west of Greenwich and shifts every occurrence with it.
+      const anchor = parseLocalDate(toIsoDay(source.date));
+      if (Number.isNaN(anchor.getTime())) continue;
 
-    // Build the initial date in the user's local timezone. `new Date("YYYY-MM-DD")`
-    // parses as UTC midnight, which lands on the previous local day for users
-    // in negative-offset timezones and shifts the projected day-of-month after
-    // the first addMonths().
-    const anchor = parseLocalDate(toIsoDay(tx.date));
-    if (Number.isNaN(anchor.getTime())) continue;
+      // Counted from the anchor, not chained — see occurrenceAfter for what
+      // chaining did to a charge that falls on the 29th, 30th or 31st.
+      for (let step = 1; ; step++) {
+        const current = occurrenceAfter(anchor, recurrence, step);
+        if (current > horizon) break;
+        const date = toIsoDay(current);
+        // The charge has a new price from here on, and that row says so.
+        if (endsBefore && (daysApart(date, endsBefore) ?? 0) <= SAME_CHARGE_DAY_TOLERANCE) break;
 
-    // Counted from the anchor, not chained — see occurrenceAfter for what
-    // chaining did to a charge that falls on the 29th, 30th or 31st.
-    for (let step = 1; ; step++) {
-      const current = occurrenceAfter(anchor, recurrence, step);
-
-      if (current > horizon) break;
-
-      // Every occurrence, including the ones in months already over. Those
-      // used to be dropped the moment their month ended: a subscription was
-      // counted all through September and then vanished from September on the
-      // 1st of October, so a browsed month's closing balance was too high by
-      // every recurring charge that had fallen in it. An occurrence whose day
-      // has come is spent money whichever month it is being read from.
-      candidates.push({ source: tx, date: toIsoDay(current), isFuture: current > today });
+        // Every occurrence, including the ones in months already over. Those
+        // used to be dropped the moment their month ended: a subscription was
+        // counted all through September and then vanished from September on the
+        // 1st of October, so a browsed month's closing balance was too high by
+        // every recurring charge that had fallen in it. An occurrence whose day
+        // has come is spent money whichever month it is being read from.
+        candidates.push({ source, date, isFuture: current > today });
+      }
     }
   }
 
@@ -192,10 +144,38 @@ export function generateProjectedTransactions(
   // ONE occurrence. The household has two Fizz charges a month three days
   // apart; without the pairing, whichever arrived first would cancel both and
   // the other charge would drop out of the month until it too was captured.
-  const pairings: Array<{ candidate: number; row: number; gap: number }> = [];
+  //
+  // A charge at a new price comes last, once every exact match has been made.
+  // The bank rarely says "recurring", so a raised subscription arrives as an
+  // ordinary purchase and used to stand beside the old price. It counts as the
+  // occurrence only at a merchant that never charges this household on any
+  // other day: an Amazon order the week Prime is due is an Amazon order.
+  const scheduledDaysByMerchant = new Map<string, string[]>();
+  for (const candidate of candidates) {
+    const merchant = sameMerchantKey(candidate.source.vendor);
+    const days = scheduledDaysByMerchant.get(merchant);
+    if (days) days.push(candidate.date);
+    else scheduledDaysByMerchant.set(merchant, [toIsoDay(candidate.source.date), candidate.date]);
+  }
+  const billsOnlyOnSchedule = new Map<string, boolean>();
+  const chargesOnlyOnSchedule = (merchant: string): boolean => {
+    const known = billsOnlyOnSchedule.get(merchant);
+    if (known !== undefined) return known;
+    const scheduled = scheduledDaysByMerchant.get(merchant) ?? [];
+    const answer = realRows
+      .filter((row) => sameMerchantKey(row.vendor) === merchant)
+      .every((row) => scheduled.some(
+        (day) => (daysApart(day, toIsoDay(row.date)) ?? Infinity) <= SAME_CHARGE_DAY_TOLERANCE,
+      ));
+    billsOnlyOnSchedule.set(merchant, answer);
+    return answer;
+  };
+
+  const pairings: Array<{ candidate: number; row: number; gap: number; newPrice: boolean }> = [];
   candidates.forEach((candidate, candidateIndex) => {
     const anchor = parseLocalDate(candidate.date);
     if (Number.isNaN(anchor.getTime())) return;
+    const merchant = sameMerchantKey(candidate.source.vendor);
     const occurrence = {
       vendor: candidate.source.vendor,
       amount: candidate.source.amount,
@@ -206,22 +186,27 @@ export function generateProjectedTransactions(
       for (const rowIndex of realRowsByDay.get(toIsoDay(day)) || []) {
         const row = realRows[rowIndex];
         const rowDate = toIsoDay(row.date);
-        if (!isSameCharge(occurrence, { vendor: row.vendor, amount: row.amount, date: rowDate })) {
-          continue;
-        }
+        const same = isSameCharge(occurrence, { vendor: row.vendor, amount: row.amount, date: rowDate });
+        const newPrice = !same
+          && sameMerchantKey(row.vendor) === merchant
+          && looksLikePriceChange(Number(occurrence.amount), Number(row.amount))
+          && chargesOnlyOnSchedule(merchant);
+        if (!same && !newPrice) continue;
         pairings.push({
           candidate: candidateIndex,
           row: rowIndex,
+          newPrice,
           gap: daysApart(candidate.date, rowDate) ?? SAME_CHARGE_DAY_TOLERANCE,
         });
       }
     }
   });
 
-  // Closest pair first, then the earliest occurrence, so the result does not
+  // Exact charges first, then the closest pair, then the earliest occurrence, so the result does not
   // depend on the order the ledger happened to arrive in.
   pairings.sort(
     (a, b) =>
+      Number(a.newPrice) - Number(b.newPrice) ||
       a.gap - b.gap ||
       candidates[a.candidate].date.localeCompare(candidates[b.candidate].date) ||
       a.row - b.row,

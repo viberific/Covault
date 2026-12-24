@@ -208,3 +208,45 @@ export function isOtherAppSameTap(
   if (rowAt == null || !Number.isFinite(incoming.notifiedAt)) return false;
   return Math.abs(rowAt - incoming.notifiedAt) <= CROSS_APP_WINDOW_MS;
 }
+
+// ── One app, announcing twice ────────────────────────────────────────────────
+//
+// A bank that re-posts or updates an alert does it within moments. The same
+// words arriving much later are a second coffee, not a second copy of the
+// first. Post time is the only thing that tells the two apart, because the
+// shop, the amount and usually the whole sentence are identical.
+
+/** Alerts from one app at least this far apart are separate purchases. */
+export const REPEAT_ALERT_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * True when two post times are far enough apart to be two purchases.
+ *
+ * A missing time answers false: without one there is nothing to say the second
+ * alert is not the first one again.
+ */
+export function isSeparateAnnouncement(
+  first: number | null | undefined,
+  second: number | null | undefined,
+): boolean {
+  if (!first || !second || !Number.isFinite(first) || !Number.isFinite(second)) return false;
+  return Math.abs(first - second) >= REPEAT_ALERT_WINDOW_MS;
+}
+
+/**
+ * True when this row was captured from the same bank app's OTHER alert, so the
+ * incoming one cannot be the same purchase announced again.
+ *
+ * Only a bank app's own marked row qualifies. A row typed in by hand, one from
+ * another app, one from an email and one from before post times were recorded
+ * all answer false, and stay subject to the ordinary duplicate rules.
+ */
+export function isAnotherAlertFromSameApp(
+  row: { raw_notification?: string | null },
+  incoming: { packageName?: string; notifiedAt?: number },
+): boolean {
+  const marker = readCaptureMarker(row.raw_notification);
+  if (!marker || marker.channel !== 'bank') return false;
+  if (!marker.packageName || marker.packageName !== incoming.packageName) return false;
+  return isSeparateAnnouncement(marker.notifiedAt, incoming.notifiedAt);
+}

@@ -138,7 +138,8 @@ export function pickVendorNameSuggestion(
 
     // Tier one: the strict, trusted answer. Scored as the closest possible
     // match so a structural agreement always outranks a spelling slip.
-    if (fuzzyVendorMatch(name, typed)) {
+    // Half a word counts here, because the person may still be typing it.
+    if (fuzzyVendorMatch(name, typed) || (typedNorm.length >= 4 && nameNorm.startsWith(typedNorm))) {
       if (!best || best.distance > 0) best = { name, distance: 0 };
       continue;
     }

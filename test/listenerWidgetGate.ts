@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { refundScope } from '../app/lib/capture/deviceTransactionParser';
 
 /**
  * A model of `parserRefusesForWidget` in native/android/NotificationListener.java,
@@ -36,12 +37,12 @@ const any = (text: string, list: string[]) => list.some((p) => text.includes(p))
 export function listenerWithholdsWidgetDelta(raw: string): boolean {
   const lower = raw.toLowerCase().replace(/\s+/g, ' ').trim();
   const p = (name: string, flags = '') => new RegExp(javaPattern('PARSER_ONLY_PATTERNS', name), flags);
-  if (any(lower, javaStrings('REFUND_PHRASES'))) return true;
+  if (any(refundScope(lower), javaStrings('REFUND_PHRASES'))) return true;
   if (any(lower, javaStrings('FUTURE_CHARGE_PHRASES')) && !p('MONEY_ALREADY_MOVED').test(lower)) return true;
   if (p('ACCOUNT_TO_ACCOUNT', 'i').test(lower)) return true;
   if (p('TRANSFER_TO_OWN_ACCOUNT').test(lower)) return true;
   if (new RegExp(javaPattern('OWN_ACCOUNT_PAYEE', 'OWN_ACCOUNT_PAYEE')).test(lower)) return true;
   if (p('INCOMING_E_TRANSFER').test(lower)) return true;
   const hasGo = any(lower, javaStrings('GO_PHRASES')) || any(lower, javaStrings('WEAK_GO_PHRASES'));
-  return !hasGo && !/[$£€]\s?\d/.test(raw);
+  return !hasGo && !/[$£€]\s?\d|\d\s?[$€]/.test(raw);
 }

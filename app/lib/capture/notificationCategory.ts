@@ -13,7 +13,14 @@ export type NotificationCategoryChoice<T extends { id: string; name: string }> =
 export interface NotificationCategoryInput<T extends { id: string; name: string }> {
   availableCategories: readonly T[];
   aiSuggestedCategory?: string | null;
-  merchantText?: string | null;
+  /**
+   * What the merchant is called: its name and the bank's other spellings of
+   * it. Never the whole alert, which also names the card ("First Class Travel
+   * Visa") and would file a hardware store as a holiday.
+   */
+  merchantNames?: readonly (string | null | undefined)[];
+  /** The alert itself, read only for a payment processor's mark on the charge. */
+  rawNotification?: string | null;
   hiddenCategoryIds?: readonly string[];
 }
 
@@ -41,7 +48,7 @@ export function chooseNotificationFallbackCategory<T extends { id: string; name:
     return { kind: 'ai', category: aiMatch };
   }
 
-  const signal = detectMerchantSignal(input.merchantText);
+  const signal = detectMerchantSignal(input.merchantNames?.filter(Boolean).join(' | '), input.rawNotification);
   if (signal) {
     const hiddenIds = new Set((input.hiddenCategoryIds ?? []).map(String));
     const visibleCategories = availableCategories.filter(

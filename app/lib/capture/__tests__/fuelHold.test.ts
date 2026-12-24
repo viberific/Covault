@@ -173,6 +173,38 @@ describe('detectFuelHold', () => {
   });
 });
 
+describe('a round charge somewhere that only sounds like a station', () => {
+  // Each of these had its real amount replaced by a placeholder.
+  it.each([
+    ['Public Mobile', 150, 'PUBLIC MOBILE You spent $150.00 with your credit card.'],
+    ['Espresso Bar', 1, 'You spent $1.00 at ESPRESSO BAR'],
+    ['7-Eleven', 1, 'You spent $1.00 at 7-ELEVEN #33412'],
+    ['7-Eleven', 1.25, 'You spent $1.25 at 7-ELEVEN #33412'],
+    ['Circle K', 1.5, 'You spent $1.50 at CIRCLE K'],
+    ['Marathon Sports', 200, 'You spent $200.00 at MARATHON SPORTS'],
+    ['Toronto Marathon', 150, 'You spent $150.00 at TORONTO MARATHON'],
+    ['Husky Dog Grooming', 75, 'You spent $75.00 at HUSKY DOG GROOMING'],
+    ['Refuel Gym', 50, 'You spent $50.00 at REFUEL GYM'],
+    ['Domo Sushi', 100, 'You spent $100.00 at DOMO SUSHI'],
+    ["Marco's Pizza", 50, "You spent $50.00 at MARCO'S PIZZA"],
+    ['Barber', 75, 'BARBER $75.00 with your Esso card'],
+  ])('keeps the amount at %s ($%s)', (vendor, amount, alert) => {
+    expect(detectFuelHold({ vendor, amount, rawText: alert })).toBeNull();
+  });
+
+  it.each([
+    ['Petro-Canada', 150, 'You spent $150.00 at PETRO-CANADA 98765'],
+    ['Shell', 1, 'You spent $1.00 at SHELL 4021'],
+    ['Circle K', 75, 'You spent $75.00 at CIRCLE K'],
+    ['Costco Gas', 200, 'You spent $200.00 at COSTCO GAS W538'],
+    ['Domo Gas', 100, 'You spent $100.00 at DOMO GAS'],
+    // Renamed by the user since; the alert still says where it was.
+    ['Fill up', 150, 'You spent $150.00 at ESSO 7731'],
+  ])('still catches the hold at %s ($%s)', (vendor, amount, alert) => {
+    expect(detectFuelHold({ vendor, amount, rawText: alert })?.holdAmount).toBe(amount);
+  });
+});
+
 describe('the placeholder marker', () => {
   const hold = { holdAmount: 150, placeholderAmount: 68.5, basis: 'median-fill' as const };
 

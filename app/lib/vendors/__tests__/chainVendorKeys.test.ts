@@ -109,3 +109,12 @@ describe('chainAwareMatchKey — the root key comes from the real toVendorKey', 
     });
   });
 });
+
+describe('a chain named after an ordinary word', () => {
+  it.each([
+    'indigoparkcanada', 'westinghouse', 'winnerscircle', 'staplescenter', 'milestonesdaycare', 'fairmontpharmacy',
+    'chaptersgym', 'marshallsauto',
+  ])('does not let %s share its rule', (key) => {
+    expect(chainAwareMatchKey(key)).toEqual({ matchKey: key, matchType: 'exact' });
+  });
+});

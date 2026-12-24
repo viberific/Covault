@@ -8,14 +8,20 @@ import SettingsCard from '../../../common/SettingsCard';
 import SectionHeader from '../../../common/SectionHeader';
 import { getLocalMonthKey } from '../../../../lib/time/dateUtils';
 import { getBudgetColor } from '../../../../lib/budgets/budgetColors';
+import { householdSpend, type PartnerSummary } from '../../../../lib/budgets/householdSharing';
 import { countedAmount } from '../../../../lib/transactions/refundMatching';
 import { generateProjectedTransactions } from '../../../../lib/transactions/projectedTransactions';
 
-interface ReportSectionProps {
+export interface ReportSectionProps {
+  /** The limits to measure against: the household's, for a linked one. */
   budgets: BudgetCategory[];
   transactions: Transaction[];
+  /** The household's income, for a linked one, since its spending is both people's. */
   monthlyIncome: number;
   isSharedAccount: boolean;
+  userId?: string;
+  /** A partner's month when their purchases are not shared one by one. */
+  partnerSummary?: PartnerSummary | null;
 }
 
 const ReportSection: React.FC<ReportSectionProps> = ({
@@ -23,6 +29,8 @@ const ReportSection: React.FC<ReportSectionProps> = ({
   transactions,
   monthlyIncome,
   isSharedAccount,
+  userId = '',
+  partnerSummary = null,
 }) => {
   const [sent, setSent] = useState(false);
 
@@ -61,6 +69,12 @@ const ReportSection: React.FC<ReportSectionProps> = ({
       // about a refunded purchase. See countedAmount.
       spentById.set(tx.budget_id, (spentById.get(tx.budget_id) ?? 0) + countedAmount(tx));
     }
+    // Known by category only when the partner shares that much; at "just the
+    // total" their figure is in the total below and in no row.
+    for (const b of budgets) {
+      const theirs = partnerSummary?.byCategory[b.name] ?? 0;
+      if (theirs !== 0) spentById.set(b.id, (spentById.get(b.id) ?? 0) + theirs);
+    }
     return budgets
       // A category with no limit still appears once money has gone to it.
       // Leaving it out also left its spending out of the total below.
@@ -71,15 +85,15 @@ const ReportSection: React.FC<ReportSectionProps> = ({
         limit: b.totalLimit,
         color: getBudgetColor(b.name, i),
       }));
-  }, [budgets, currentMonthTxs]);
+  }, [budgets, currentMonthTxs, partnerSummary]);
 
   // Every purchase this month, by the dashboard's own per-row rule — not the
   // sum of the rows above. Summing the rows dropped whatever was filed under a
   // category with no limit, or under one that no longer exists, so "Total
   // Spent" and "Remaining" disagreed with the balance on the dashboard.
   const totalSpent = useMemo(
-    () => currentMonthTxs.reduce((acc, tx) => acc + countedAmount(tx), 0),
-    [currentMonthTxs],
+    () => householdSpend(currentMonthTxs, userId, partnerSummary),
+    [currentMonthTxs, userId, partnerSummary],
   );
   const remaining = monthlyIncome - totalSpent;
 

@@ -78,6 +78,41 @@ const DINING_TOKENS = [
   'SEAMLESS', 'FANTUAN', 'FOODORA',
 ];
 
+/**
+ * Names in which a food word means something else. Taken out before the food
+ * words are looked for, so the rest of the name can still answer.
+ */
+const NOT_FOOD_RE = new RegExp(
+  '\\b(?:' + [
+    'KITCHEN\\s*(?:STUFF(?:\\s*PLUS)?|SUPPL(?:Y|IES)|CABINETS?|COUNTERS?|DESIGNS?|RENOVATIONS?|(?:&|AND)?\\s*BATHS?)',
+    // Public Mobile, as its own bank line abbreviates it.
+    'PUB\\s*MOBILE',
+  ].join('|') + ')\\b',
+  'gi',
+);
+
+/**
+ * Trades that settle what a business is, whatever else its name says. "Nails
+ * and Lumber Hardware" is not a nail salon, "Delta Dental" not an airline and
+ * "Gap Insurance" not a clothes shop. None of them is a kind this file can
+ * file, so the answer is no signal and the purchase waits for the person.
+ *
+ * Not asked of dining: "Hardware Cafe" is a cafe.
+ */
+const ANOTHER_TRADE_RE = new RegExp(
+  '\\b(?:' + [
+    'HARDWARE', 'LUMBER', 'FASTENERS?', 'PLUMBING', 'ROOFING', 'AUTO', 'AUTOMOTIVE', 'COLLISION', 'CAR\\s*WASH',
+    'INSURANCE', 'MORTGAGES?', 'REALTY', 'LAW', 'LEGAL',
+    'DENTAL', 'DENTISTRY', 'DENTIST', 'ORTHODONTICS?', 'OPTOMETRY', 'PHARMACY', 'PHYSIO(?:THERAPY)?', 'HOSPITAL',
+    '(?:FAMILY|HEALTH|MEDICAL|WALK[\\s-]?IN)\\s*(?:CLINIC|CENT(?:RE|ER))',
+    'VET', 'VETERINARY', 'ANIMAL', 'PETS?', 'DOGS?',
+    'DAY\\s*CARE', 'CHILD\\s*CARE', 'PRESCHOOL',
+    'PARKING', 'PARKADE', 'GYM', 'FITNESS',
+    'STAPLES\\s*CENT(?:RE|ER)', 'WINNERS\\s*CIRCLE',
+  ].join('|') + ')\\b',
+  'i',
+);
+
 const DINING_TOKEN_RE = new RegExp(`\\b(?:${DINING_TOKENS.join('|')})\\b`, 'i');
 
 /**
@@ -168,10 +203,9 @@ const PERSONAL_CHAINS = [
  * Travel: the airline, the hotel, the booking site.
  *
  * "INN" and "LODGE" are left out on purpose — plenty of pubs are an Inn, and
- * the dining detector should keep those. "DELTA" is included: as a merchant
- * on a card statement it is the airline or the hotel, both of which are this
- * category, whereas the tap in a kitchen was bought from a hardware store
- * under the hardware store's name.
+ * the dining detector should keep those. "DELTA" counts on its own, or beside
+ * the word that makes it the airline or the hotel. It is also a city, a
+ * dental insurer and a make of tap.
  */
 const TRAVEL_TOKENS = [
   'AIRLINES?', 'AIRWAYS', 'AIR\\s*LINES?', 'HOTELS?', 'MOTELS?', 'RESORTS?',
@@ -181,7 +215,7 @@ const TRAVEL_TOKENS = [
 
 const TRAVEL_CHAINS = [
   'AIR\\s*CANADA', 'WESTJET', 'PORTER\\s*AIR', 'FLAIR\\s*AIR', 'LYNX\\s*AIR',
-  'SUNWING', 'AIR\\s*TRANSAT', 'DELTA', 'UNITED\\s*AIR', 'AMERICAN\\s*AIR',
+  'SUNWING', 'AIR\\s*TRANSAT', 'DELTA(?=\\s*(?:AIR|HOTELS?|\\d|[|]|$))', 'UNITED\\s*AIR', 'AMERICAN\\s*AIR',
   'ALASKA\\s*AIR', 'SOUTHWEST\\s*AIR', 'JETBLUE', 'LUFTHANSA', 'KLM',
   'BRITISH\\s*AIRWAYS', 'EXPEDIA', 'BOOKING\\.?COM', 'AIRBNB', 'VRBO',
   'HOTELS\\.?COM', 'TRIVAGO', 'PRICELINE', 'FLIGHTHUB', 'MARRIOTT', 'HILTON',
@@ -249,7 +283,11 @@ function deaccent(value: string): string {
 }
 
 /**
- * Read a business-type signal out of a merchant name or raw notification text.
+ * Read a business-type signal out of what a merchant is called.
+ *
+ * `rawNotification` is read for one thing, a payment processor's mark on the
+ * charge ("TST*"), which the parser takes off the name. Its other words are
+ * the bank's: the card's name, its rewards, the balance.
  *
  * Returns null when nothing fires, which is the common case and must stay
  * cheap — callers run this on every capture that would otherwise land in
@@ -278,8 +316,11 @@ const KIND_RULES: { kind: MerchantSignalKind; tokens: RegExp; chains: RegExp }[]
   },
 ];
 
-export function detectMerchantSignal(text: string | null | undefined): MerchantSignal | null {
-  const value = deaccent((text || '').trim());
+export function detectMerchantSignal(
+  merchant: string | null | undefined,
+  rawNotification?: string | null,
+): MerchantSignal | null {
+  const value = deaccent((merchant || '').trim());
   if (!value) return null;
 
   // Checked before anything else, including the processor prefix: a big chain's
@@ -287,7 +328,7 @@ export function detectMerchantSignal(text: string | null | undefined): MerchantS
   if (CHAIN_NAME_WINS_RE.test(value)) return null;
 
   for (const rule of PROCESSOR_RULES) {
-    if (rule.pattern.test(value)) {
+    if (rule.pattern.test(value) || rule.pattern.test(rawNotification || '')) {
       return { kind: rule.kind, evidence: rule.evidence };
     }
   }
@@ -303,13 +344,19 @@ export function detectMerchantSignal(text: string | null | undefined): MerchantS
   //     evidence behind its list and the one a shared word most often belongs
   //     to: an "AIRPORT CAFE" is a meal, a "HOTEL RESTAURANT" is a meal.
   //     Shopping is asked last, because its words are the broadest.
-  for (const rule of KIND_RULES) {
-    const match = value.match(rule.tokens);
+  const kinds = ANOTHER_TRADE_RE.test(value)
+    ? KIND_RULES.filter((rule) => rule.kind === 'dining')
+    : KIND_RULES;
+  const wordsOf = (kind: MerchantSignalKind) =>
+    (kind === 'dining' ? value.replace(NOT_FOOD_RE, ' ') : value);
+
+  for (const rule of kinds) {
+    const match = wordsOf(rule.kind).match(rule.tokens);
     if (match) return { kind: rule.kind, evidence: match[0].toUpperCase() };
   }
 
-  for (const rule of KIND_RULES) {
-    const match = value.match(rule.chains);
+  for (const rule of kinds) {
+    const match = wordsOf(rule.kind).match(rule.chains);
     if (match) return { kind: rule.kind, evidence: match[0].toUpperCase() };
   }
 

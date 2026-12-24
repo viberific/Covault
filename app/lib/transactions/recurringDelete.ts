@@ -18,64 +18,8 @@
 
 import type { Transaction } from '../../types';
 import { Recurrence } from '../../types';
-import { normalizeRecurrence } from './recurrence';
 import { parseProjectedId } from './projectedTransactions';
-
-/** Days since the epoch, from a YYYY-MM-DD string. */
-function epochDay(isoDay: string): number {
-  const [y, m, d] = isoDay.split('-').map(Number);
-  return Math.round(Date.UTC(y, m - 1, d) / 86_400_000);
-}
-
-function isoDay(value: string | Date | undefined): string {
-  if (!value) return '';
-  if (typeof value === 'string') return value.slice(0, 10);
-  const y = value.getFullYear();
-  const m = String(value.getMonth() + 1).padStart(2, '0');
-  const d = String(value.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-/**
- * Identifies the recurring series a row belongs to. Null for one-time rows.
- *
- * Monthly keys on the day of the month, matching how generateProjectedTransactions
- * groups its sources: the user has two separate Fizz charges a month, on the
- * 13th and the 16th, and ending one must not end the other.
- *
- * Biweekly cannot use the day of the month — a fortnightly charge lands on a
- * different date every other month — so it keys on the 14-day phase instead,
- * which every occurrence of the same series shares and a genuinely different
- * fortnightly charge almost never does.
- *
- * Yearly keys on the month AND the day, for the same reason monthly keys on the
- * day: an annual insurance premium in March and an annual membership at the
- * same price in September are two series, and ending one must not end the
- * other.
- */
-export function recurringSeriesKey(tx: Transaction): string | null {
-  const recurrence = normalizeRecurrence(tx);
-  if (recurrence === 'one-time') return null;
-
-  const day = isoDay(tx.date);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
-
-  let phase: string;
-  if (recurrence === 'biweekly') {
-    phase = `p${((epochDay(day) % 14) + 14) % 14}`;
-  } else if (recurrence === 'yearly') {
-    phase = `y${day.slice(5, 10)}`;
-  } else {
-    phase = `d${day.slice(8, 10)}`;
-  }
-
-  return [
-    (tx.vendor || '').trim().toLowerCase(),
-    Number(tx.amount).toFixed(2),
-    recurrence,
-    phase,
-  ].join('|');
-}
+import { groupRecurringSeries, isoDayOf } from './recurringSeries';
 
 export interface RecurringDeletePlan {
   /** Rows to delete from the DB: the chosen occurrence and every later one. */
@@ -106,27 +50,26 @@ export function planRecurringDelete(
 
   if (!sourceTx) return null;
 
-  const seriesKey = recurringSeriesKey(sourceTx);
+  // The same grouping the projections are drawn from, so a row captured a day
+  // late or at a new price goes with the rest instead of bringing it back.
+  const series = groupRecurringSeries(transactions).find(
+    ({ members }) => members.some((tx) => tx.id === sourceTx.id),
+  );
 
   // Not recurring: the entry the user tapped is the whole of it.
-  if (!seriesKey) {
+  if (!series) {
     return { remove: [sourceTx], endSeries: [], isSeries: false };
   }
 
   // Cut at the occurrence the user actually tapped — the projection's own
   // date when they tapped a projection, otherwise the row's date.
-  const cutoff = projected ? projected.date : isoDay(sourceTx.date);
+  const cutoff = projected ? projected.date : isoDayOf(sourceTx.date);
 
   const remove: Transaction[] = [];
   const endSeries: RecurringDeletePlan['endSeries'] = [];
 
-  for (const tx of transactions) {
-    // Defensive: a caller that handed us a list with projections mixed in
-    // must not have those counted as series members — they have no DB row.
-    if (parseProjectedId(String(tx.id || ''))) continue;
-    if (recurringSeriesKey(tx) !== seriesKey) continue;
-    const day = isoDay(tx.date);
-    if (day >= cutoff) {
+  for (const tx of series.members) {
+    if (isoDayOf(tx.date) >= cutoff) {
       remove.push(tx);
     } else {
       endSeries.push({ id: tx.id, recurrence: tx.recurrence });

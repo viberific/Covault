@@ -117,6 +117,43 @@ function consonantSkeleton(word: string): string {
 }
 
 /**
+ * Where the words of a name begin and end once it is squeezed into one string.
+ *
+ * "Drug Mart" and "Drugmart" squeeze to the same letters, which is why names
+ * are compared that way. But squeezing also hides that "apple" stops in the
+ * middle of a word in "applebees", so an overlap counts only between edges.
+ * A store number run into the name ("KFC1234") ends the word before it.
+ */
+function wordEdges(name: string): Set<number> {
+  const edges = new Set([0]);
+  let at = 0;
+  const words = name
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/([a-z])(?=\d)/g, '$1 ')
+    .split(/[^a-z0-9]+/);
+  for (const word of words) {
+    at += word.length;
+    edges.add(at);
+  }
+  return edges;
+}
+
+/** Whether `part` appears in `whole` as whole words, comparing squeezed names. */
+function appearsAsWords(part: string, whole: string, edges: ReadonlySet<number>): boolean {
+  for (let at = whole.indexOf(part); at !== -1; at = whole.indexOf(part, at + 1)) {
+    if (edges.has(at) && edges.has(at + part.length)) return true;
+  }
+  return false;
+}
+
+/**
+ * How long a name has to be before its last word may have been cut short.
+ * Banks truncate long names ("JD Sports Chinook Cent"), not "Best Buy".
+ */
+const TRUNCATED_NAME_LENGTH = 12;
+
+/**
  * Do two single words name the same thing?
  *
  * Three ways to agree: the same word, one the start of the other, or the same
@@ -147,7 +184,8 @@ function wordsAgree(a: string, b: string): boolean {
  *   1. The names are identical once punctuation and spacing are dropped, OR
  *   2. One name is the start of the other ("Staples" / "Staples #462 Ca"), or
  *      appears inside it with enough length to be the name rather than a
- *      descriptor ("SQ *Bloom Cafe" / "Bloom Cafe"), OR
+ *      descriptor ("SQ *Bloom Cafe" / "Bloom Cafe"), in whole words, so that
+ *      "Apple" is not "Applebee's", OR
  *   3. The names START with the same word AND every word of the shorter name
  *      is accounted for in the longer one ("Shoppers Drug Mart #23" /
  *      "Shoppers Drugmart").
@@ -188,8 +226,9 @@ export function fuzzyVendorMatch(a: string, b: string): boolean {
   // to be long enough to be a name, or "cafe" inside "Hero Cafe" would match
   // every cafe there is.
   const [shortName, longName] = normA.length <= normB.length ? [normA, normB] : [normB, normA];
-  if (shortName.length >= 4 && longName.startsWith(shortName)) return true;
-  if (shortName.length >= 6 && longName.includes(shortName)) return true;
+  const edges = wordEdges(normA.length <= normB.length ? b : a);
+  if (shortName.length >= 4 && longName.startsWith(shortName) && edges.has(shortName.length)) return true;
+  if (shortName.length >= 6 && appearsAsWords(shortName, longName, edges)) return true;
 
   // 3) Same first word, and nothing in the shorter name left unexplained.
   const tokA = identifyingTokens(a);
@@ -197,13 +236,20 @@ export function fuzzyVendorMatch(a: string, b: string): boolean {
   if (tokA.length === 0 || tokB.length === 0) return false;
   if (!wordsAgree(tokA[0], tokB[0])) return false;
 
-  const [fewer, more] = tokA.length <= tokB.length ? [tokA, tokB] : [tokB, tokA];
+  const aIsShorter = tokA.length === tokB.length ? a.length <= b.length : tokA.length < tokB.length;
+  const [fewer, more] = aIsShorter ? [tokA, tokB] : [tokB, tokA];
 
   // A one-word name has nothing else to corroborate it, so it has to be that
   // word — "Pho" must not swallow "Phoenix Store".
   if (fewer.length === 1) return more.includes(fewer[0]);
 
-  return fewer.every(t => more.some(u => wordsAgree(t, u)));
+  // "Best Buy" is not the start of "Best Buyers": a name that short was not
+  // cut off, so its last word has to be the whole word.
+  const mayBeCut = (aIsShorter ? a : b).trim().length >= TRUNCATED_NAME_LENGTH;
+  return fewer.every((t, i) => more.some(u => {
+    if (!mayBeCut && i === fewer.length - 1 && t !== u && u.startsWith(t)) return false;
+    return wordsAgree(t, u);
+  }));
 }
 
 /**

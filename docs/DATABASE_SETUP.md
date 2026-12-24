@@ -47,7 +47,7 @@ but not its sign-in or API servers.
 ## Bring an existing database up to date
 
 There is one existing database, the household's live project. It is fully
-up to date as of 2026-10-03.
+up to date as of 2026-12-24.
 
 ### The settings insert fix
 
@@ -97,6 +97,7 @@ line matches.
 | `2026_12_release_previous_partner.sql` | `release_previous_partner` | applied 2026-12-06 |
 | `2026_12_split_purchases.sql` | `split_purchases` | applied 2026-12-06 |
 | `2026_12_receipts.sql` | `receipts` | applied 2026-12-07 |
+| `2026_12_faster_access_rules.sql` | `faster_access_rules` | applied 2026-12-24 |
 
 Everything else in `supabase/migrations/` was run by hand in the SQL editor
 before the log existed, and live already reflects it. The four files marked
@@ -139,3 +140,6 @@ None of these is urgent. Each would need its own migration.
 - **Signed-in accounts hold broad table rights,** including TRUNCATE. The
   access rules decide what each request can actually touch, and the app's API
   cannot issue a TRUNCATE, so this is tidiness rather than exposure.
+- **A few objects on live are not Covault's** (found 2026-12-24). Nothing in
+  this repository creates or calls them, so they are left out of `schema.sql`
+  and will show up as extra lines in a fingerprint comparison.

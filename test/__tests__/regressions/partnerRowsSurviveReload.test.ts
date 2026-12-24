@@ -71,8 +71,8 @@ describe('a failed read still cannot empty the dashboard', () => {
 
   it('does not block the whole reload on the partner half', () => {
     // The signed-in user's own rows are the important ones. A partner read that
-    // comes back empty or fails leaves them on screen rather than taking them
-    // down too.
-    expect(source).toContain('if (partnerRows && partnerRows.length > 0)');
+    // fails applies them and keeps the partner's rows already on screen; see
+    // partnerReadFailureKeepsTheirRows.test.tsx, which runs it.
+    expect(source).toContain('if (partnerRows === null) partnerReadFailed = true;');
   });
 });

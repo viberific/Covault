@@ -60,10 +60,10 @@ enforced. React Compiler migration diagnostics require a separate compiler
 migration. See [Lint checks](LINTING.md) for the specific retained policies.
 
 Vite 8 uses its current build-options name and explicit native-loadable config
-imports. Existing chunk separation, browser targets and unused-ONNX-WASM
-removal remain in effect. The older es2015 target still produces tolerated
-BigInt-transform warnings in ONNX code. The app already requires a modern
-WebView with BigInt support. This update does not change device support.
+imports. Existing chunk separation and unused-ONNX-WASM removal remain in
+effect. Script and styles are built for the same engines, WebView 111 and
+newer, which is what `capacitor.config.ts` already requires. This does not
+change device support.
 
 React, D3 and Supabase remain separate build chunks; the unused ONNX WASM
 file is absent from the combined production build.

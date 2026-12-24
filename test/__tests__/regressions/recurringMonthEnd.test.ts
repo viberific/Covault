@@ -43,7 +43,7 @@ describe('a monthly charge anchored on the 31st', () => {
   it('is expected in February, not skipped', () => {
     const projected = generateProjectedTransactions([rent()], '2026-02-10');
     expect(projected.map((tx) => tx.date)).toEqual([
-      '2026-02-28', '2026-03-31', '2026-04-30',
+      '2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31',
     ]);
   });
 

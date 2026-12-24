@@ -65,7 +65,7 @@ export interface PartnerCheck {
  * household balance, the purchases list and the partner's budgets, and only
  * the full load knows how to read all three.
  */
-type ReloadUserData = (userId: string, scope: AccountDataScope) => Promise<void>;
+type ReloadUserData = (userId: string, scope: AccountDataScope) => Promise<unknown>;
 
 /** Shape returned by link_partner_by_code. */
 interface LinkedPartner {

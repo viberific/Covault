@@ -51,6 +51,7 @@ vi.mock('../lib/api/supabase', () => ({
         harness.authHandler = callback;
         return { data: { subscription: { unsubscribe: vi.fn() } } };
       },
+      storageKey: 'sb-test-auth-token',
       signOut: harness.signOut,
     },
   },
@@ -268,6 +269,18 @@ describe('root account-bound callbacks', () => {
   });
 });
 
+
+describe('signing out without a connection', () => {
+  it('says the person is still signed in rather than doing nothing', async () => {
+    localStorage.setItem('sb-test-auth-token', JSON.stringify({ refresh_token: 'r', user: { id: 'account-a' } }));
+    harness.signOut.mockResolvedValue({ error: { message: 'Failed to fetch' } } as never);
+    renderWithProviders(<App />);
+    await waitFor(() => expect(latestFor(harness.dashboard, props => props.state?.user?.id === 'account-a')).toBeTruthy());
+
+    await act(async () => { await latestFor(harness.dashboard, props => props.state?.user?.id === 'account-a')?.onSignOut(); });
+    expect(screen.getByRole('alert')).toHaveTextContent('You’re still signed in. Check your connection, then sign out again.');
+  });
+});
 
 describe('root data failure feedback', () => {
   it('shows safe recovery copy instead of an untrusted technical error', async () => {

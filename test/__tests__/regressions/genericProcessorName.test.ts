@@ -61,10 +61,9 @@ describe('the parser: a prefix with no merchant behind it', () => {
 
 describe('two names that merely resemble each other', () => {
   it('"Services" and "Eservices Kb Civil" do not start with the same word', () => {
-    // fuzzyVendorMatch says yes — one string contains the other — and that is
-    // deliberate for "SQ *Bloom Cafe" / "Bloom Cafe". It is not enough on its
-    // own to hand a capture another merchant's identity.
-    expect(fuzzyVendorMatch('Services', 'Eservices Kb Civil Marriage')).toBe(true);
+    // fuzzyVendorMatch used to say yes, because one string contains the other.
+    // It reads whole words now, and the first-word check stands on its own.
+    expect(fuzzyVendorMatch('Services', 'Eservices Kb Civil Marriage')).toBe(false);
     expect(leadWordsAgree('Services', 'Eservices Kb Civil Marriage')).toBe(false);
   });
 

@@ -48,6 +48,17 @@ describe('isolated Android test database', () => {
     expect(await read.json()).toEqual([purchase]);
   });
 
+  // The app re-reads a purchase it just captured this way. An empty answer
+  // means "deleted", so the capture would vanish from the screen.
+  it('finds rows by a list of quoted ids, as the real database does', async () => {
+    const { backend } = fixture();
+    await backend(request('transactions', 'POST', purchase));
+    const read = await backend(request('transactions?id=in.("saved-purchase","another")'));
+    expect(await read.json()).toEqual([purchase]);
+    const none = await backend(request('transactions?id=in.("another")'));
+    expect(await none.json()).toEqual([]);
+  });
+
   it('refuses text amounts and leaves the seeded purchase intact', async () => {
     const { backend } = fixture();
     expect((await backend(request('transactions', 'POST', { ...purchase, amount: '12abc' }))).status).toBe(400);

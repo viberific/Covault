@@ -265,9 +265,11 @@ public final class NativeCaptureTest {
         await("summary test listener reconnected and child rescanned", () ->
             listenerBound() && hasScanCapture(66.65));
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-        assertStable("A reconnect must not backfill a summary", () ->
-            bankHasSummary(601, group, "You made a purchase at SECOND CUP for $66.65.")
-                && diskQueue().length() == 1 && bankHas(602));
+        // Apart, so a failure says whether Covault queued something extra or
+        // Android took one of the bank's own alerts away.
+        assertStable("The bank's alerts are still in the tray", () ->
+            bankHasSummary(601, group, "You made a purchase at SECOND CUP for $66.65.") && bankHas(602));
+        assertStable("A reconnect must not backfill a summary", () -> diskQueue().length() == 1);
         JSONArray recovered = diskQueue();
         assertEquals(1, recovered.length());
         assertEquals(66.65, recovered.getJSONObject(0).getDouble("amount"), 0.000001);

@@ -42,7 +42,7 @@ describe('generateProjectedTransactions', () => {
     expect(projected.find((tx) => tx.date === '2026-04-20')?.is_projected).toBe(true);
   });
 
-  it('projects a rolling three-month monthly horizon and supports legacy recur field on projected DB rows', () => {
+  it('projects to the end of the third month ahead and supports legacy recur field on projected DB rows', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-20T12:00:00Z'));
 
@@ -60,6 +60,7 @@ describe('generateProjectedTransactions', () => {
       '2026-03-28',
       '2026-04-28',
       '2026-05-28',
+      '2026-06-28',
     ]);
   });
 

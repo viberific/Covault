@@ -2,6 +2,7 @@ import { useMemo, useCallback } from 'react';
 import { Transaction } from '../../types';
 import type { VendorOverride } from '../../lib/vendors/useVendorOverrides';
 import { lookupCommunityRule } from '../../lib/vendors/communityRules';
+import { toMatchKey } from '../../lib/vendors/vendorMatchConfidence';
 
 // Stable identity for the omitted-prop case. A fresh `[]` here would give
 // classifyAll a new identity every render, so the useMemo below memoized
@@ -162,8 +163,8 @@ export function useVendorMatcher(
     () =>
       overrides.map((vo) => ({
         vo,
-        matchKey: (vo.match_key ?? vo.proper_name).toLowerCase().replace(/\s+/g, ''),
-        properKey: vo.proper_name.toLowerCase().replace(/\s+/g, ''),
+        matchKey: toMatchKey(vo.match_key ?? vo.proper_name),
+        properKey: toMatchKey(vo.proper_name),
       })),
     [overrides],
   );
@@ -172,8 +173,8 @@ export function useVendorMatcher(
     () =>
       partner.map((vo) => ({
         vo,
-        matchKey: (vo.match_key ?? vo.proper_name).toLowerCase().replace(/\s+/g, ''),
-        properKey: vo.proper_name.toLowerCase().replace(/\s+/g, ''),
+        matchKey: toMatchKey(vo.match_key ?? vo.proper_name),
+        properKey: toMatchKey(vo.proper_name),
       })),
     [partner],
   );
@@ -183,7 +184,7 @@ export function useVendorMatcher(
       const map = new Map<string, VendorMatchResult>();
 
       for (const tx of transactions) {
-        const vendorKey = tx.vendor.toLowerCase().replace(/\s+/g, '');
+        const vendorKey = toMatchKey(tx.vendor);
 
         // The user's own rules first: the only layer whose match means "you
         // decided this".

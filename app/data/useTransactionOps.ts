@@ -8,7 +8,7 @@ import { persistVendorOverride } from '../lib/vendors/vendorOverrideWrite';
 import { toVendorKey } from '../lib/capture/deviceTransactionParser';
 import { cleanVendorInput, formatVendorName } from '../lib/vendors/formatVendorName';
 import { markReviewQueueStatus, upsertVendorMapEntry } from '../lib/capture/localNotificationMemory';
-import { useToSupabaseTransaction, useFromSupabaseTransaction } from '../lib/api/transactionMappers';
+import { useToSupabaseTransaction, useFromSupabaseTransaction, isSameBudget } from '../lib/api/transactionMappers';
 import { getSourceTransactionIdFromProjectedId } from '../lib/transactions/projectedTransactions';
 import { joinSplit, storedIdOf } from '../lib/transactions/splitPurchase';
 import { removeReceipts } from '../lib/receipts/receiptStorage';
@@ -266,8 +266,11 @@ export const useTransactionOps = ({
       const isAI = originalTx?.label === 'Automatic';
       // A split teaches nothing: it is about what was in one cart, and the
       // first of its two categories is not "where this shop belongs".
-      const isAIRecategorize = isAI && !txToPersist.split && txToPersist.budget_id !== originalTx?.budget_id;
-      const isAIVendorRename = isAI && originalTx && cleanVendorInput(txToPersist.vendor) !== cleanVendorInput(originalTx.vendor);
+      const teaches = Boolean(originalTx) && !txToPersist.split;
+      const isRecategorize = teaches
+        && !isSameBudget(txToPersist.budget_id, originalTx?.budget_id, appState.budgets);
+      const isVendorRename = teaches
+        && cleanVendorInput(txToPersist.vendor) !== cleanVendorInput(originalTx?.vendor || '');
 
       setAppState(prev => (
         isOperationScopeCurrent(accountScopeRef, scope, userId) && prev.user?.id === userId
@@ -361,7 +364,10 @@ export const useTransactionOps = ({
           const mappedBudget = appState.budgets.find(b => b.id === txToPersist.budget_id)?.name || 'Other';
           const vendorDisplay = formatVendorName(txToPersist.vendor || 'Unknown');
           const vendorKey = vendorDisplay.toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (vendorKey) {
+          // Only a change of shop or category says anything about the shop.
+          // Correcting an amount or a date used to be remembered as "this shop
+          // belongs in this category", over whatever had been taught before.
+          if (vendorKey && (isRecategorize || isVendorRename)) {
             upsertVendorMapEntry({
               vendor_key: vendorKey,
               vendor_display: vendorDisplay,
@@ -378,7 +384,7 @@ export const useTransactionOps = ({
           //   1. match_key  (normalized slug — matches across vendor name variants)
           //   2. proper_name (display name — only matches an exact-ish ilike)
           // We always set BOTH on write so the AI pipeline can match either way.
-          if ((isAIRecategorize || isAIVendorRename) && appState.user?.id && originalTx) {
+          if (isAI && (isRecategorize || isVendorRename) && appState.user?.id && originalTx) {
             const originalVendorName = cleanVendorInput(originalTx.vendor);
             const newVendorName = cleanVendorInput(txToPersist.vendor);
             const budgetName = appState.budgets.find(b => b.id === txToPersist.budget_id)?.name || mappedBudget;

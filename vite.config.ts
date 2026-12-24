@@ -142,10 +142,10 @@ export default defineConfig(({ mode }) => {
     },
 
     build: {
-      // 3. OPTIONAL: Ensures the build is compatible with older mobile WebViews
-      target: 'es2015',
-      // Tailwind 4's supported CSS engines. JavaScript keeps its existing target.
-      cssTarget: ['chrome111', 'safari16.4', 'firefox128'],
+      // The engines Tailwind 4 supports, for the script and the styles alike.
+      // capacitor.config.ts already refuses a WebView older than 111, so
+      // rewriting the script for 2015 browsers only made it larger and slower.
+      target: ['chrome111', 'safari16.4', 'firefox128'],
       // Useful for debugging if the white screen persists
       sourcemap: true,
       rolldownOptions: {

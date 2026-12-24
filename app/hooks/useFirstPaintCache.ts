@@ -26,6 +26,7 @@ export function useFirstPaintCache(state: AppState, accountScopeRef: AccountData
   const scope = userId ? captureAccountDataScope(accountScopeRef, userId) : null;
   const monthlyIncome = state.user?.monthlyIncome ?? 0;
   const { transactions, budgets } = state;
+  const { is_tester, subscription_status, trial_ends_at } = state.user ?? {};
   const hiddenCategories = state.settings.hiddenCategories;
 
   useEffect(() => {
@@ -45,9 +46,10 @@ export function useFirstPaintCache(state: AppState, accountScopeRef: AccountData
         budgets,
         hiddenCategories: hiddenCategories ?? [],
         monthlyIncome,
+        access: { is_tester, subscription_status, trial_ends_at },
       });
     }, WRITE_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [userId, scope, accountScopeRef, transactions, budgets, hiddenCategories, monthlyIncome]);
+  }, [userId, scope, accountScopeRef, transactions, budgets, hiddenCategories, monthlyIncome, is_tester, subscription_status, trial_ends_at]);
 }

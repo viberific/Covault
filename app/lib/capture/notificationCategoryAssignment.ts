@@ -185,68 +185,11 @@ export async function assignCaptureCategory(
       // in conflict with itself: one branch's stale rule filed silently while
       // every other branch of the same restaurant said something else.
       const ruleChoice = decideMerchantRuleChoice(matching, allRows);
-      const merchantRules = ruleChoice.merchantRules;
-      merchantRulesForRescue = merchantRules;
+      merchantRulesForRescue = ruleChoice.merchantRules;
       realCategories = ruleChoice.realCategories;
       overrideRuleConflict = ruleChoice.kind === 'conflict';
       overrideRows = ruleChoice.kind === 'matched' ? [ruleChoice.rule] : [];
 
-      if (overrideRuleConflict) {
-        log.debug(
-          `[AI pipeline] ${vendor} matches ${realCategories.length} real rules ` +
-          `(${realCategories.join(', ')}) — routing to review instead of auto-filing`,
-        );
-
-        // Still going to review either way — this only decides what the
-        // reviewer sees when they open it. `categoryId` is set to whichever
-        // of the conflicting categories this same vendor has actually been
-        // filed under most often, so the row reads as a real suggestion
-        // instead of defaulting to "Other". `overrideMatchConfidence` is
-        // deliberately left at 0: shouldAutoAccept requires both a category
-        // AND a confidence over the threshold, so setting a category here
-        // can never, by itself, let this row skip review — the one property
-        // the conflict check exists to guarantee.
-        //
-        // Other is excluded from the candidates here too — it is never one of
-        // the "conflicting" answers any more (see realCategories above), and
-        // suggesting it back as the frequency winner would undo the point of
-        // this whole change.
-        const candidateNames = [...new Set(
-          merchantRules
-            .map((row) => String(row.category_id || ''))
-            .filter((name) => name && name.toLowerCase() !== 'other'),
-        )];
-        try {
-          const { data: frequencyRows } = await dependencies.readTransactionFrequencies(
-            userId,
-            candidateNames,
-          );
-          const suggested = mostFrequentCategoryForVendor(
-            frequencyRows || [],
-            candidateNames,
-            vendor,
-            vendorAliases,
-          );
-          if (suggested) {
-            const suggestedCat = availableCategories.find(
-              (c) => c.name.toLowerCase() === suggested.toLowerCase(),
-            );
-            if (suggestedCat) {
-              categoryId = suggestedCat.id;
-              categoryName = suggestedCat.name;
-              log.debug(
-                `[AI pipeline] Suggesting ${categoryName} for ${vendor} — the more common of the ` +
-                `${realCategories.length} rules in this household's own history, still routed to review`,
-              );
-            }
-          }
-        } catch (e) {
-          // A suggestion is a nicety on top of a decision (routing to
-          // review) that has already been made and does not depend on it —
-          // failing here must never fail the capture itself.
-          log.warn('[AI pipeline] Could not compute a category suggestion for the conflict:', e);
-        }
-      }
     }
 
     // 2) proper_name ilike fallback
@@ -262,10 +205,76 @@ export async function assignCaptureCategory(
       for (const name of [vendor, ...vendorAliases]) {
         const { data } = await dependencies.readProperNameRule(userId, name);
         if (data && data.length > 0) {
-          overrideRows = data;
           matchedByProperName = true;
+          // The same question as above, asked of a spelling no rule was keyed
+          // on. A shop filed two ways is still filed two ways when the bank
+          // writes it "COSTCO" for the first time, and taking the newest rule
+          // there filed a grocery run as gas without asking.
+          const { data: ownRules } = await dependencies.vendorRules;
+          const ruleChoice = decideMerchantRuleChoice(data, ownRules || []);
+          merchantRulesForRescue = ruleChoice.merchantRules;
+          realCategories = ruleChoice.realCategories;
+          overrideRuleConflict = ruleChoice.kind === 'conflict';
+          overrideRows = ruleChoice.kind === 'matched' ? [ruleChoice.rule] : [];
           break;
         }
+      }
+    }
+
+    if (overrideRuleConflict) {
+      log.debug(
+        `[AI pipeline] ${vendor} matches ${realCategories.length} real rules ` +
+        `(${realCategories.join(', ')}) — routing to review instead of auto-filing`,
+      );
+
+      // Still going to review either way — this only decides what the
+      // reviewer sees when they open it. `categoryId` is set to whichever
+      // of the conflicting categories this same vendor has actually been
+      // filed under most often, so the row reads as a real suggestion
+      // instead of defaulting to "Other". `overrideMatchConfidence` is
+      // deliberately left at 0: shouldAutoAccept requires both a category
+      // AND a confidence over the threshold, so setting a category here
+      // can never, by itself, let this row skip review — the one property
+      // the conflict check exists to guarantee.
+      //
+      // Other is excluded from the candidates here too — it is never one of
+      // the "conflicting" answers any more (see realCategories above), and
+      // suggesting it back as the frequency winner would undo the point of
+      // this whole change.
+      const candidateNames = [...new Set(
+        merchantRulesForRescue
+          .map((row) => String(row.category_id || ''))
+          .filter((name) => name && name.toLowerCase() !== 'other'),
+      )];
+      try {
+        const { data: frequencyRows } = await dependencies.readTransactionFrequencies(
+          userId,
+          candidateNames,
+        );
+        const suggested = mostFrequentCategoryForVendor(
+          frequencyRows || [],
+          candidateNames,
+          vendor,
+          vendorAliases,
+        );
+        if (suggested) {
+          const suggestedCat = availableCategories.find(
+            (c) => c.name.toLowerCase() === suggested.toLowerCase(),
+          );
+          if (suggestedCat) {
+            categoryId = suggestedCat.id;
+            categoryName = suggestedCat.name;
+            log.debug(
+              `[AI pipeline] Suggesting ${categoryName} for ${vendor} — the more common of the ` +
+              `${realCategories.length} rules in this household's own history, still routed to review`,
+            );
+          }
+        }
+      } catch (e) {
+        // A suggestion is a nicety on top of a decision (routing to
+        // review) that has already been made and does not depend on it —
+        // failing here must never fail the capture itself.
+        log.warn('[AI pipeline] Could not compute a category suggestion for the conflict:', e);
       }
     }
 
@@ -457,9 +466,12 @@ export async function assignCaptureCategory(
     const vendorMapEntry = vendorMapMatch?.entry;
     if (vendorMapEntry) {
       displayVendor = vendorMapEntry.vendor_display || displayVendor;
-      const matchedCategory = availableCategories.find(
-        (c) => c.name.toLowerCase() === vendorMapEntry.budget.toLowerCase(),
-      );
+      // A remembered "Other" is a name worth using and no answer about the
+      // category, for the reason given at 5a-i-b.
+      const remembered = vendorMapEntry.budget.toLowerCase();
+      const matchedCategory = remembered === 'other'
+        ? undefined
+        : availableCategories.find((c) => c.name.toLowerCase() === remembered);
       if (matchedCategory) {
         categoryId = matchedCategory.id;
         categoryName = matchedCategory.name;
@@ -472,7 +484,8 @@ export async function assignCaptureCategory(
     const choice = chooseNotificationFallbackCategory({
       availableCategories,
       aiSuggestedCategory: input.aiSuggestedCategory,
-      merchantText: `${vendor || ''} ${input.rawNotification || ''}`,
+      merchantNames: [vendor, ...vendorAliases],
+      rawNotification: input.rawNotification,
       hiddenCategoryIds: input.hiddenCategoryIds,
     });
 
