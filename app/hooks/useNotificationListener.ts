@@ -11,6 +11,7 @@ import { processNotificationWithAI, buildInMemoryDedupKey } from '../lib/capture
 import { sendPartnerActivityNotification, sendExpenseCapturedNotification, wasCaptureSeen } from '../lib/native/appNotifications';
 import type { NotificationSettingsShape } from '../lib/native/appNotifications';
 import type { AIProcessingResult } from '../lib/capture/notificationProcessor';
+import { isSeparateAnnouncement } from '../lib/capture/captureChannel';
 import { getBankingApps, isExcludedApp } from '../lib/capture/bankingApps';
 import { allowedSourceKind, isCaptureSourceAllowed, captureSourceName } from '../lib/capture/captureSources';
 import { noteBankAlertSeen } from '../lib/capture/bankHeartbeat';
@@ -52,7 +53,7 @@ export interface UseNotificationListenerParams {
  */
 const LISTENER_DEDUP_WINDOW_MS = 30_000;
 
-type ListenerDedupEntry = { key: string; at: number };
+type ListenerDedupEntry = { key: string; at: number; postedAt?: number };
 const recentListenerEvents: ListenerDedupEntry[] = [];
 
 /**
@@ -183,7 +184,12 @@ export const useNotificationListener = ({
             ) {
               recentListenerEvents.shift();
             }
-            if (recentListenerEvents.some((e) => e.key === dedupKey)) {
+            // Two coffees at one shop read identically, and a queue drained
+            // after a day away hands them over in the same second. Their post
+            // times say they are two purchases, so both go through.
+            if (recentListenerEvents.some(
+              (e) => e.key === dedupKey && !isSeparateAnnouncement(e.postedAt, event.timestamp),
+            )) {
               log.debug(
                 '[notification] Listener-level dedup hit, ignoring re-broadcast within',
                 LISTENER_DEDUP_WINDOW_MS,
@@ -191,7 +197,8 @@ export const useNotificationListener = ({
               );
               return;
             }
-            recentListenerEvents.push({ key: dedupKey, at: now });
+            const seen: ListenerDedupEntry = { key: dedupKey, at: now, postedAt: event.timestamp };
+            recentListenerEvents.push(seen);
 
             // rawNotification + bankAppId are already declared above for
             // the dedup key; reuse them here.
@@ -437,7 +444,7 @@ export const useNotificationListener = ({
                 // within the next 30 seconds would be waved through as a
                 // duplicate of this attempt — returning normally, and so
                 // releasing the capture after all.
-                const attempt = recentListenerEvents.findIndex((e) => e.key === dedupKey);
+                const attempt = recentListenerEvents.indexOf(seen);
                 if (attempt !== -1) recentListenerEvents.splice(attempt, 1);
                 throw err;
               }

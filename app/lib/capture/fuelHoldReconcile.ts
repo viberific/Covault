@@ -15,7 +15,7 @@
 // answer instantly and Covault cannot answer at all.
 
 import type { Transaction } from '../../types';
-import { detectFuelHoldPlaceholder, isFuelMerchant, isHoldAmount } from './fuelHold';
+import { detectFuelHoldPlaceholder, isFuelPurchase, isHoldAmount } from './fuelHold';
 
 /**
  * How long after a hold a settlement can still arrive.
@@ -73,7 +73,7 @@ export function findSettlementCandidate(
   const amount = Number(charge.amount);
   if (!Number.isFinite(amount) || amount <= 0) return null;
   if (isHoldAmount(amount)) return null;
-  if (!isFuelMerchant(`${charge.vendor || ''} ${charge.raw_notification || ''}`)) return null;
+  if (!isFuelPurchase(charge.vendor, charge.raw_notification)) return null;
 
   const chargeDay = dayNumber(charge.date);
   if (chargeDay == null) return null;

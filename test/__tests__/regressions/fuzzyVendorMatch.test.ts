@@ -14,6 +14,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { fuzzyVendorMatch, leadWordsAgree } from '../../../app/lib/vendors/formatVendorName';
+import { pickVendorNameSuggestion, type KnownVendorName } from '../../../app/lib/vendors/vendorNameSuggestion';
 
 describe('fuzzyVendorMatch — two businesses of the same kind are not one business', () => {
   it.each([
@@ -103,9 +104,30 @@ describe('fuzzyVendorMatch — the same merchant spelled differently is still on
     expect(fuzzyVendorMatch('Bar Roma', 'Bear Roma')).toBe(false);
   });
 
-  it('matches what a user has typed so far, for the rename typeahead', () => {
-    expect(fuzzyVendorMatch('Staples', 'stap')).toBe(true);
-    expect(fuzzyVendorMatch("Wendy's", 'wend')).toBe(true);
+  it('leaves half-typed names to the rename prompt, which still knows them', () => {
+    const known = [{ properName: 'Staples' }, { properName: "Wendy's" }] as KnownVendorName[];
+    expect(pickVendorNameSuggestion(known, 'stap', '')).toBe('Staples');
+    expect(pickVendorNameSuggestion(known, 'wend', '')).toBe("Wendy's");
+  });
+
+  it('still knows a long name the bank cut short', () => {
+    expect(fuzzyVendorMatch('JD Sports Chinook Cent', 'JD Sports Chinook Centre')).toBe(true);
+    expect(fuzzyVendorMatch('LS Rosso Coffee Roaste', 'LS Rosso Coffee Roasters')).toBe(true);
+  });
+});
+
+describe('fuzzyVendorMatch — part of a word is not the merchant', () => {
+  it.each([
+    ['Apple', 'Applebees'],
+    ['Shell', 'Shellys Diner'],
+    ['Metro', 'Metropolitan Museum'],
+    ['Best Buy', 'Best Buyers'],
+    ['Services', 'Eservices'],
+  ])('%s is not %s', (a, b) => {
+    // The cost was a purchase dropped as a repeat of another shop's, or filed
+    // under that shop's name.
+    expect(fuzzyVendorMatch(a, b)).toBe(false);
+    expect(fuzzyVendorMatch(b, a)).toBe(false);
   });
 });
 

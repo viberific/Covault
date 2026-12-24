@@ -71,11 +71,36 @@ jobs:
       - name: Build isolated web and native test projects
         run: bash scripts/build-android-test.sh 2>&1 | tee "$COVAULT_ANDROID_RESULTS/logs/test-build.txt"
 
+      # Without this every run fetched the whole toolchain again, and Maven
+      # Central refused two of them outright (429, too many requests). After the
+      # android/ directory is generated, for the reason given in
+      # build-android.yml, whose downloads are the fallback here.
+      - name: Cache Gradle and its downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, MIT
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-emulator-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'test/android/**/*.gradle', 'native/android/dependencies.gradle', 'package-lock.json') }}
+          restore-keys: |
+            gradle-emulator-${{ runner.os }}-
+            gradle-${{ runner.os }}-
+
+      # Three attempts, as in build-android.yml: a refused or dropped download
+      # passes on the next one, and a real compile error fails all three.
       - name: Assemble test APKs
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :fake-bank:assembleDebug 2>&1 | tee "$COVAULT_ANDROID_RESULTS/logs/gradle-build.txt"
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :fake-bank:assembleDebug 2>&1 | tee -a "$COVAULT_ANDROID_RESULTS/logs/gradle-build.txt" && break
+            if [ "$attempt" = 3 ]; then
+              echo "Gradle failed three times. This is not a network blip."
+              exit 1
+            fi
+            echo "Gradle attempt $attempt failed; retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Install checksum-verified Maestro CLI
         run: bash scripts/install-maestro.sh "$RUNNER_TEMP/covault-maestro" 2>&1 | tee "$COVAULT_ANDROID_RESULTS/logs/maestro-install.txt"
@@ -85,6 +110,22 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+
+      # The runner below installs these too, once and without a second try. A
+      # corrupt emulator download has already ended a run there; here it is
+      # fetched again, and the runner finds everything already installed.
+      - name: Download the emulator
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          for attempt in 1 2 3; do
+            sdkmanager --install emulator 'system-images;android-36;google_apis;x86_64' > /dev/null && break
+            if [ "$attempt" = 3 ]; then
+              echo "The emulator could not be downloaded in three attempts."
+              exit 1
+            fi
+            echo "Emulator download $attempt failed; retrying in $((attempt * 15))s"
+            sleep $((attempt * 15))
+          done
 
       - name: Run native and screen checks
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0, Apache-2.0
@@ -121,5 +162,7 @@ jobs:
         with:
           name: android-emulator-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: android-e2e-results/
-          retention-days: 3
+          # Long enough to still be there when somebody asks why a run failed.
+          # At three days, two failures could no longer be explained.
+          retention-days: 14
           if-no-files-found: error

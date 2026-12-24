@@ -21,6 +21,7 @@
 // real number is entered, so the guess is never mistaken for a fact.
 
 import type { Transaction } from '../../types';
+import { parseNotificationText } from './deviceTransactionParser';
 
 /** Fallback placeholder when the user has no fill history to learn from. */
 export const FUEL_HOLD_PLACEHOLDER = 100;
@@ -37,10 +38,17 @@ const HOLD_MIN = 50;
 
 /**
  * Token authorisations: the $1.00 (occasionally $0.01) ping a pump puts through
- * to check the card is live before it will dispense anything. Never a real
- * purchase — nobody buys a dollar of gas — so these are always holds.
+ * to check the card is live before it will dispense anything. Exactly those two
+ * figures and nothing between: $1.25 at a station is a coffee, and reading it as
+ * a hold rewrote it to $100.
  */
-const TOKEN_AUTH_MAX = 1.5;
+const TOKEN_DOLLAR = 1;
+const TOKEN_CENTS_MAX = 0.02;
+
+function isTokenAuth(amount: number): boolean {
+  const value = Math.abs(amount);
+  return value > 0 && (Math.abs(value - TOKEN_DOLLAR) < 0.005 || value <= TOKEN_CENTS_MAX);
+}
 
 /** Fills needed before the user's own history beats the flat $100 default. */
 const MIN_FILLS_FOR_MEDIAN = 3;
@@ -58,7 +66,25 @@ export interface FuelHold {
 }
 
 /**
- * Fuel brands and forecourt words.
+ * Match any of these as a whole name, not as letters inside another word.
+ *
+ * Without the edges, ESSO was found in "Espresso Bar", MOBIL in "Public
+ * Mobile", ARCO in "Marco's" and FUEL in "Refuel Gym", and each of those had a
+ * correct amount replaced by a $100 placeholder. A digit may sit against the
+ * name, because store numbers do ("SHELL4471").
+ */
+function anyName(names: readonly string[]): RegExp {
+  return new RegExp(`(?<![A-Z])(?:${names.join('|')})(?![A-Z])`, 'i');
+}
+
+/** Words that mean a filling station whatever else is in the name. */
+const FORECOURT_RE = anyName([
+  'GAS\\s*BAR', 'GAS\\s*STATION', 'GASOLINE', 'PETROL(?:EUM)?', 'SERVICE\\s*STATION',
+  'TRUCK\\s*STOP', 'CARD\\s*LOCK', 'PUMP\\s*&?\\s*PANTRY',
+]);
+
+/**
+ * Fuel brands.
  *
  * Conservative on purpose. Every entry has to be a name that means "fuel" and
  * nothing else, because a false positive here does real damage: it replaces a
@@ -67,51 +93,111 @@ export interface FuelHold {
  * "Pioneer", "Holiday", "Gulf", plain "QT" — are missing on purpose, and why
  * warehouse clubs and grocers only count when a fuel word sits next to them.
  */
-const FUEL_TOKENS = [
-  // Forecourt words
-  'GAS\\s*BAR', 'GAS\\s*STATION', 'GASOLINE', 'PETROL(?:EUM)?', 'FUEL(?:S)?',
-  'SERVICE\\s*STATION', 'TRUCK\\s*STOP', 'CARD\\s*LOCK', 'CARDLOCK', 'PUMP\\s*&?\\s*PANTRY',
+const FUEL_BRAND_RE = anyName([
+  'FUELS?',
   // Canada
   'PETRO[\\s-]?CANADA', 'PETROCAN', 'PETRO[\\s-]?PASS', 'ESSO', 'HUSKY', 'ULTRAMAR',
-  'IRVING\\s*OIL', 'FAS\\s*GAS', 'CO[\\s-]?OP\\s*GAS', 'MACEWEN', 'CENTEX', 'DOMO',
-  'PARKLAND', 'COUCHE[\\s-]?TARD',
+  'IRVING\\s*OIL', 'FAS\\s*GAS', 'CO[\\s-]?OP\\s*GAS', 'MACEWEN', 'CENTEX',
   // Shared / global majors
   'SHELL', 'CHEVRON', 'MOBIL', 'EXXON', 'TEXACO', 'ARCO', 'AMOCO', 'SUNOCO',
-  'CITGO', 'VALERO', 'MARATHON', 'CONOCO', 'PHILLIPS\\s*66', 'SINCLAIR', 'CENEX',
-  '\\bBP\\b',
+  'CITGO', 'VALERO', 'CONOCO', 'PHILLIPS\\s*66', 'SINCLAIR', 'CENEX', 'BP',
   // US chains
-  'SPEEDWAY', 'WAWA', 'SHEETZ', 'QUIKTRIP', 'RACETRAC', 'RACEWAY', 'PILOT\\s*(?:TRAVEL|FLYING)',
-  'FLYING\\s*J', "LOVE'?S\\s*(?:TRAVEL|COUNTRY)", 'MURPHY\\s*USA', 'MAVERIK',
-  'KWIK\\s*TRIP', 'KWIK\\s*STAR', "CASEY'?S", "BUC[\\s-]?EE'?S", 'GETGO',
-  'CUMBERLAND\\s*FARMS', 'ROYAL\\s*FARMS', 'THORNTONS', 'CIRCLE\\s*K', '7[\\s-]?ELEVEN',
-];
+  'RACEWAY', 'PILOT\\s*(?:TRAVEL|FLYING)', 'FLYING\\s*J',
+  "LOVE'?S\\s*(?:TRAVEL|COUNTRY)", 'MURPHY\\s*USA',
+]);
 
-const FUEL_TOKEN_RE = new RegExp(`(?:${FUEL_TOKENS.join('|')})`, 'i');
+/** Marathon the station leads with its name. "Toronto Marathon" is a race. */
+const MARATHON_RE = /^\s*MARATHON(?![A-Z])/i;
 
 /**
- * Retailers that sell fuel on one side of the lot and everything else on the
- * other. Their name alone says nothing, so they only count as a fuel merchant
- * when a fuel word appears with it.
+ * Chains that sell fuel outside and small things inside. A round $75 there is
+ * most likely the pump; a dollar there is most likely a dollar.
  */
-const CLUB_RETAILER_RE = /\b(?:COSTCO|SAM'?S\s*CLUB|WALMART|WAL[\s-]?MART|KROGER|SAFEWAY|MEIJER|CANADIAN\s*TIRE|SOBEYS)\b/i;
-const FUEL_WORD_RE = /\b(?:GAS|FUEL|PETROL|GASOLINE|PUMP)\b/i;
+const CONVENIENCE_RE = anyName([
+  'COUCHE[\\s-]?TARD', 'CIRCLE\\s*K', '7[\\s-]?ELEVEN', 'SPEEDWAY', 'WAWA', 'SHEETZ',
+  'QUIKTRIP', 'RACETRAC', 'MAVERIK', 'KWIK\\s*TRIP', 'KWIK\\s*STAR', "CASEY'?S",
+  "BUC[\\s-]?EE'?S", 'GETGO', 'CUMBERLAND\\s*FARMS', 'ROYAL\\s*FARMS', 'THORNTONS',
+]);
+
+/**
+ * Names that say nothing on their own, so they count only with a fuel word:
+ * retailers that sell fuel on one side of the lot and everything else on the
+ * other, and stations that share their name with ordinary businesses.
+ */
+const NEEDS_FUEL_WORD_RE = anyName([
+  'COSTCO', "SAM'?S\\s*CLUB", 'WAL[\\s-]?MART', 'KROGER', 'SAFEWAY', 'MEIJER',
+  'CANADIAN\\s*TIRE', 'SOBEYS', 'DOMO', 'PARKLAND',
+]);
+const FUEL_WORD_RE = /\b(?:GAS|FUELS?|PETROL|GASOLINE|PUMP)\b/i;
+
+/**
+ * Trades that share a name with a fuel brand: Marathon Sports, Husky Dog
+ * Grooming, Shell Lumber, Fuel Fitness. One of these in the shop's own name
+ * means it is that business and not the station.
+ */
+const OTHER_TRADE_RE = anyName([
+  'SPORTS?', 'SPORTING', 'GYM', 'FITNESS', 'YOGA', 'RUNNING', 'SHOES', 'GROOMING', 'DOG', 'PETS?',
+  'VETERINARY', 'CAFE', 'COFFEE', 'ESPRESSO', 'JUICE', 'RESTAURANT', 'SUSHI', 'RAMEN', 'GRILL',
+  'PIZZA', 'KITCHEN', 'BAKERY', 'PUB', 'HOTEL', 'INN', 'MOTEL', 'DENTAL', 'CLINIC', 'PHARMACY',
+  'PHYSIO(?:THERAPY)?', 'MASSAGE', 'LUMBER', 'HARDWARE', 'PLUMBING', 'ROOFING', 'CONSTRUCTION',
+  'BARBER(?:SHOP)?', 'SALON', 'SPA', 'NAILS', 'MOBILE', 'WIRELESS', 'CLOTHING', 'APPAREL',
+  'BOUTIQUE', 'FLORIST', 'BOOKS?', 'MUSIC', 'TOYS', 'GAMES', 'SCHOOL', 'DAYCARE', 'THEATRE',
+  'INSURANCE', 'JEWEL(?:LERY|RY|LERS|ERS)',
+]);
 
 /** Fold accents so a decorated brand name still matches the ASCII token. */
 function deaccent(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036F]/g, '');
 }
 
+/** True when this shop name belongs to a filling station. */
+export function isFuelMerchant(shopName: string | null | undefined): boolean {
+  const name = deaccent((shopName || '').trim());
+  if (!name) return false;
+  if (FORECOURT_RE.test(name)) return true;
+  if (OTHER_TRADE_RE.test(name)) return false;
+  if (FUEL_BRAND_RE.test(name) || MARATHON_RE.test(name) || CONVENIENCE_RE.test(name)) return true;
+  return NEEDS_FUEL_WORD_RE.test(name) && FUEL_WORD_RE.test(name);
+}
+
 /**
- * True when the merchant text describes a filling station.
- *
- * Reads whatever it is given — the parsed vendor, the raw notification, or
- * both — because banks vary in which half carries the recognisable name.
+ * The shop as the bank named it, for a row whose own name has since been
+ * changed to something friendlier. Read by the parser rather than by searching
+ * the whole alert: "BARBER $75.00 with your Esso card" is a haircut.
  */
-export function isFuelMerchant(text: string | null | undefined): boolean {
-  const value = deaccent((text || '').trim());
-  if (!value) return false;
-  if (FUEL_TOKEN_RE.test(value)) return true;
-  return CLUB_RETAILER_RE.test(value) && FUEL_WORD_RE.test(value);
+function shopInAlert(rawText: string | null | undefined): string {
+  const text = stripFuelHoldMarker(rawText);
+  return text ? parseNotificationText(text).vendorDisplay ?? '' : '';
+}
+
+/** The filling station behind a purchase, or null when it was not made at one. */
+function fuelStationOf(
+  vendor: string | null | undefined,
+  rawText: string | null | undefined,
+): string | null {
+  if (isFuelMerchant(vendor)) return vendor ?? null;
+  const named = shopInAlert(rawText);
+  return isFuelMerchant(named) ? named : null;
+}
+
+/** True when a purchase was made at a filling station. */
+export function isFuelPurchase(
+  vendor: string | null | undefined,
+  rawText: string | null | undefined,
+): boolean {
+  return fuelStationOf(vendor, rawText) !== null;
+}
+
+/** Whether this figure, at this purchase, is an authorisation and not a sale. */
+function isHoldAt(
+  amount: number,
+  vendor: string | null | undefined,
+  rawText: string | null | undefined,
+): boolean {
+  if (!isHoldAmount(amount)) return false;
+  const station = fuelStationOf(vendor, rawText);
+  if (station === null) return false;
+  return !(isTokenAuth(amount) && CONVENIENCE_RE.test(station) && !FUEL_WORD_RE.test(station));
 }
 
 /**
@@ -126,7 +212,7 @@ export function isHoldAmount(amount: number | null | undefined): boolean {
   if (amount == null || !Number.isFinite(amount)) return false;
   const value = Math.abs(amount);
   if (value <= 0) return false;
-  if (value <= TOKEN_AUTH_MAX) return true;
+  if (isTokenAuth(value)) return true;
   if (Math.round(value * 100) % 100 !== 0) return false; // has cents
   if (value < HOLD_MIN) return false;
   return value % HOLD_STEP === 0;
@@ -198,7 +284,7 @@ export function placeholderForHold(
   priorFills: number[] = [],
 ): { amount: number; basis: FuelHold['basis'] } {
   const hold = Math.abs(holdAmount);
-  const isToken = hold <= TOKEN_AUTH_MAX;
+  const isToken = isTokenAuth(hold);
 
   let amount = FUEL_HOLD_PLACEHOLDER;
   let basis: FuelHold['basis'] = 'default';
@@ -215,8 +301,8 @@ export function placeholderForHold(
 /**
  * Decide whether an incoming capture is a fuel hold.
  *
- * Returns null for everything else, which is the overwhelmingly common case and
- * costs two regex tests.
+ * Returns null for everything else, which is the overwhelmingly common case: the
+ * amount is checked first, and most amounts have cents.
  */
 export function detectFuelHold(input: {
   vendor?: string | null;
@@ -227,8 +313,7 @@ export function detectFuelHold(input: {
 }): FuelHold | null {
   const amount = input.amount;
   if (amount == null || amount <= 0) return null;
-  if (!isHoldAmount(amount)) return null;
-  if (!isFuelMerchant(`${input.vendor || ''} ${input.rawText || ''}`)) return null;
+  if (!isHoldAt(amount, input.vendor, input.rawText)) return null;
 
   const { amount: placeholderAmount, basis } = placeholderForHold(amount, input.priorFills || []);
   return { holdAmount: amount, placeholderAmount, basis };
@@ -310,12 +395,10 @@ export function detectFuelHoldPlaceholder(row: {
 
   const raw = stripFuelHoldMarker(row.raw_notification);
   if (!raw) return null;
-  if (!isFuelMerchant(`${row.vendor || ''} ${raw}`)) return null;
-
   for (const candidate of amountsIn(raw)) {
     if (!isHoldAmount(candidate)) continue;
-    const legacy = Math.min(FUEL_HOLD_PLACEHOLDER, candidate <= TOKEN_AUTH_MAX ? FUEL_HOLD_PLACEHOLDER : candidate);
-    if (Math.abs(legacy - amount) < 0.005) {
+    const legacy = isTokenAuth(candidate) ? FUEL_HOLD_PLACEHOLDER : Math.min(FUEL_HOLD_PLACEHOLDER, candidate);
+    if (Math.abs(legacy - amount) < 0.005 && isHoldAt(candidate, row.vendor, raw)) {
       return { holdAmount: candidate, placeholderAmount: amount, basis: 'default' };
     }
   }

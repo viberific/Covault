@@ -339,7 +339,7 @@ describe('account-scoped app data', () => {
     })))));
 
     const { result } = mountDataHarness(scopeRef);
-    let loadA!: Promise<void>;
+    let loadA!: Promise<boolean>;
     await act(async () => {
       loadA = result.current.loadUserData('account-a', scopeRef.current);
       await Promise.resolve();
@@ -380,7 +380,7 @@ describe('account-scoped app data', () => {
     vi.stubGlobal('fetch', vi.fn(() => oldBudgets.promise));
 
     const { result } = mountDataHarness(scopeRef);
-    let loadA!: Promise<void>;
+    let loadA!: Promise<boolean>;
     act(() => {
       loadA = result.current.loadUserData('account-a', scopeRef.current);
     });

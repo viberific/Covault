@@ -9,7 +9,7 @@ import {
   isRecurringRow,
   scheduleLandsNear,
 } from '../../../app/lib/transactions/recurringSchedule';
-import { recurringSeriesKey } from '../../../app/lib/transactions/recurringDelete';
+import { recurringSeriesKey } from '../../../app/lib/transactions/recurringSeries';
 import { normalizeRecurrence, occurrenceAfter } from '../../../app/lib/transactions/recurrence';
 import { parseNotificationText } from '../../../app/lib/capture/deviceTransactionParser';
 import { toSupabaseTransaction } from '../../../app/lib/api/transactionMappers';

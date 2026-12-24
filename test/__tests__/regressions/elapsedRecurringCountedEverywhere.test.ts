@@ -72,7 +72,7 @@ describe('the budget report', () => {
     const report = read(
       'app/components/settings/DashboardSettingsModal/sections/ReportSection.tsx',
     );
-    expect(report).toContain('currentMonthTxs.reduce((acc, tx) => acc + countedAmount(tx), 0)');
+    expect(report).toContain('householdSpend(currentMonthTxs, userId, partnerSummary)');
     expect(report).not.toContain('budgetRows.reduce((acc, b) => acc + b.spent, 0)');
   });
 });

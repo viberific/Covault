@@ -195,10 +195,7 @@ ALTER TABLE public.settings ADD CONSTRAINT settings_pkey PRIMARY KEY (user_id);
 ALTER TABLE public.transactions ADD CONSTRAINT transactions_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.budgets ADD CONSTRAINT unique_user_budget UNIQUE (user_uuid, budget);
-ALTER TABLE public.overrides ADD CONSTRAINT overrides_id_key UNIQUE (id);
 ALTER TABLE public.settings ADD CONSTRAINT settings_email_key UNIQUE (email);
-ALTER TABLE public.settings ADD CONSTRAINT settings_user_id_key UNIQUE (user_id);
-ALTER TABLE public.transactions ADD CONSTRAINT transactions_id_key UNIQUE (id);
 
 ALTER TABLE public.notification_rules ADD CONSTRAINT notification_rules_pattern_type_check CHECK ((pattern_type = ANY (ARRAY['exact'::text, 'contains'::text])));
 ALTER TABLE public.overrides ADD CONSTRAINT overrides_match_type_check CHECK ((match_type = ANY (ARRAY['exact'::text, 'prefix'::text, 'contains'::text])));
@@ -223,18 +220,16 @@ ALTER TABLE public.transactions ADD CONSTRAINT transactions_user_id_fkey FOREIGN
 -- INDEXES
 -- ============================================================
 
-CREATE INDEX idx_community_rules_key ON public.community_rules USING btree (match_key);
 CREATE INDEX idx_notification_rules_user ON public.notification_rules USING btree (user_id);
 CREATE INDEX idx_overrides_user_match_key ON public.overrides USING btree (user_id, match_key);
 CREATE INDEX idx_overrides_user_updated_at ON public.overrides USING btree (user_id, updated_at DESC);
 CREATE INDEX overrides_match_key_idx ON public.overrides USING btree (match_key);
-CREATE INDEX idx_rule_contributions_match_key ON public.rule_contributions USING btree (match_key);
+CREATE INDEX idx_settings_partner_id ON public.settings USING btree (partner_id);
 CREATE INDEX idx_transactions_date ON public.transactions USING btree (date);
 CREATE INDEX idx_transactions_user_date_unrefunded ON public.transactions USING btree (user_id, date) WHERE ((refunded = false) AND (amount > (0)::numeric) AND (is_projected = false));
 CREATE INDEX idx_transactions_user_id ON public.transactions USING btree (user_id);
 CREATE INDEX idx_transactions_user_source_date ON public.transactions USING btree (user_id, source, date);
 CREATE INDEX idx_transactions_user_vendor ON public.transactions USING btree (user_id, vendor);
-CREATE INDEX idx_transactions_user_vendor_amount ON public.transactions USING btree (user_id, vendor, amount) WHERE (is_projected = false);
 
 
 -- ============================================================
@@ -613,22 +608,20 @@ CREATE POLICY "Signed-in users can read the bank list" ON public.banks
 
 CREATE POLICY "Users can insert own budgets" ON public.budgets
   AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((user_uuid = auth.uid()));
+  WITH CHECK ((user_uuid = (SELECT auth.uid())));
 
 CREATE POLICY "Users can update own budgets" ON public.budgets
   AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((user_uuid = auth.uid()))
-  WITH CHECK ((user_uuid = auth.uid()));
-
-CREATE POLICY "Users can view own budgets" ON public.budgets
-  AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((user_uuid = auth.uid()));
+  USING ((user_uuid = (SELECT auth.uid())))
+  WITH CHECK ((user_uuid = (SELECT auth.uid())));
 
 -- A partner's rows are visible only through linked_partner_id(), which
--- requires BOTH settings rows to point at each other.
-CREATE POLICY "Users can view partner budgets" ON public.budgets
+-- requires BOTH settings rows to point at each other. auth.uid() and the
+-- partner helpers are wrapped in a SELECT everywhere here so Postgres works
+-- them out once per query instead of once per row.
+CREATE POLICY "Users can view own and partner budgets" ON public.budgets
   AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((user_uuid = public.linked_partner_id()));
+  USING (((user_uuid = (SELECT auth.uid())) OR (user_uuid = (SELECT public.linked_partner_id()))));
 
 CREATE POLICY "Anyone can read community rules" ON public.community_rules
   AS PERMISSIVE FOR SELECT TO authenticated
@@ -636,89 +629,81 @@ CREATE POLICY "Anyone can read community rules" ON public.community_rules
 
 CREATE POLICY "Users can delete own notification rules" ON public.notification_rules
   AS PERMISSIVE FOR DELETE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can insert own notification rules" ON public.notification_rules
   AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((auth.uid() = user_id));
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can update own notification rules" ON public.notification_rules
   AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can view own notification rules" ON public.notification_rules
   AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can delete own overrides" ON public.overrides
   AS PERMISSIVE FOR DELETE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can update own vendor overrides" ON public.overrides
   AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can upsert own vendor overrides" ON public.overrides
   AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((auth.uid() = user_id));
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
-CREATE POLICY "Users can view own vendor overrides" ON public.overrides
+CREATE POLICY "Users can view own and partner overrides" ON public.overrides
   AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((auth.uid() = user_id));
-
-CREATE POLICY "Users can view partner overrides" ON public.overrides
-  AS PERMISSIVE FOR SELECT TO authenticated
-  USING (((user_id = public.linked_partner_id()) AND (public.partner_share_level() = 'transactions'::text)));
+  USING (((user_id = (SELECT auth.uid())) OR ((user_id = (SELECT public.linked_partner_id())) AND ((SELECT public.partner_share_level()) = 'transactions'::text))));
 
 CREATE POLICY "Households can amend their contribution" ON public.rule_contributions
   AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((auth.uid() = user_id))
-  WITH CHECK ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id))
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Households can contribute" ON public.rule_contributions
   AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((auth.uid() = user_id));
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Households can see their own contributions" ON public.rule_contributions
   AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Households can withdraw" ON public.rule_contributions
   AS PERMISSIVE FOR DELETE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can insert own settings" ON public.settings
   AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((auth.uid() = user_id));
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can update own settings" ON public.settings
   AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((auth.uid() = user_id))
-  WITH CHECK ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id))
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can view own settings" ON public.settings
   AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can delete own transactions" ON public.transactions
   AS PERMISSIVE FOR DELETE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can insert own transactions" ON public.transactions
   AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((auth.uid() = user_id));
+  WITH CHECK (((SELECT auth.uid()) = user_id));
 
 CREATE POLICY "Users can update own transactions" ON public.transactions
   AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((auth.uid() = user_id));
+  USING (((SELECT auth.uid()) = user_id));
 
-CREATE POLICY "Users can view own transactions" ON public.transactions
+CREATE POLICY "Users can view own and partner transactions" ON public.transactions
   AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((auth.uid() = user_id));
-
-CREATE POLICY "Users can view partner transactions" ON public.transactions
-  AS PERMISSIVE FOR SELECT TO authenticated
-  USING (((user_id = public.linked_partner_id()) AND (public.partner_share_level() = 'transactions'::text)));
+  USING (((user_id = (SELECT auth.uid())) OR ((user_id = (SELECT public.linked_partner_id())) AND ((SELECT public.partner_share_level()) = 'transactions'::text))));
 
 CREATE POLICY service_delete ON public.transactions
   AS PERMISSIVE FOR DELETE TO service_role

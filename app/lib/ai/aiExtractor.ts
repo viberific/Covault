@@ -151,8 +151,14 @@ function getGenerator(): Promise<Text2TextGenerationPipeline> {
   return generatorPromise;
 }
 
-export function preloadAIModel(): Promise<void> {
-  return getGenerator().then(() => {}).catch(() => {});
+/** Start the model if it is already on this phone. Downloads nothing. */
+export async function preloadAIModel(): Promise<void> {
+  try {
+    if ((await readAIModelReport()).state !== 'ready') return;
+    await getGenerator();
+  } catch {
+    // Already logged; the parser carries on without it.
+  }
 }
 
 /**
@@ -342,28 +348,10 @@ export async function extractWithAI(
     `Reason: <one sentence why>\n\n` +
     `Notification: "${text.slice(0, 400)}"`;
 
-  let aiResponse: string;
-  try {
-    aiResponse = await aiGenerate(prompt, 64);
-  } catch {
-    // AI failed — fall back to rule-based result
-    if (hasRuleVendor) {
-      return {
-        isTransaction: true,
-        vendor: polishVendor(ruleResult.vendor!),
-        amount,
-        suggestedCategory: null,
-        rejectionReason: null,
-        confidence: 0.7, confidenceLabel: 'medium',
-        confidenceReasons: ['AI model unavailable, used rule-based extraction'],
-      };
-    }
-    return {
-      isTransaction: false, vendor: null, amount,
-      suggestedCategory: null, rejectionReason: 'AI model not available',
-      confidence: 0, confidenceLabel: 'low', confidenceReasons: ['AI model failed to load'],
-    };
-  }
+  // A model that is not on the phone, or will not run, throws from here. It is
+  // not an answer: returning one had the caller remember "not a transaction"
+  // for a purchase nothing had read.
+  const aiResponse = await aiGenerate(prompt, 64);
 
   // ── 4. Parse structured response ──
   const parsed = parseStructuredResponse(aiResponse, categories);
@@ -501,55 +489,7 @@ function parseStructuredResponse(
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 4. SMART RECURRING DETECTION
-// ═════════════════════════════════════════════════════════════════
-
-export async function aiDetectRecurring(
-  vendor: string,
-  history: { date: string; amount: number }[],
-  newAmount: number,
-): Promise<'One-time' | 'Biweekly' | 'Monthly' | 'Yearly'> {
-  if (history.length < 2) return 'One-time';
-
-  // Heuristic: if all amounts are identical, likely recurring
-  const uniqueAmounts = new Set(history.map(h => h.amount.toFixed(2)));
-  if (uniqueAmounts.size === 1 && Math.abs(history[0].amount - newAmount) < 0.01) {
-    // Check date spacing
-    const dates = history.map(h => new Date(h.date).getTime()).sort((a, b) => a - b);
-    const gaps: number[] = [];
-    for (let i = 1; i < dates.length; i++) {
-      gaps.push((dates[i] - dates[i - 1]) / (24 * 60 * 60 * 1000));
-    }
-    const avgGap = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-    if (avgGap >= 12 && avgGap <= 35) return 'Monthly';
-    if (avgGap >= 10 && avgGap <= 18) return 'Biweekly';
-    // Wide, because an annual charge is rarely billed on the same date twice —
-    // a renewal that slips a fortnight either way is still the same yearly one.
-    if (avgGap >= 350 && avgGap <= 380) return 'Yearly';
-  }
-
-  // AI fallback for ambiguous patterns
-  const recent = history.slice(-6);
-  const prompt =
-    `This user has transactions from ${vendor}:\n` +
-    recent.map(h => `- ${h.date}: $${h.amount.toFixed(2)}`).join('\n') +
-    `\nNew charge: $${newAmount.toFixed(2)}\n` +
-    `Is this likely: One-time, Biweekly, Monthly, or Yearly? Answer with one word.`;
-
-  try {
-    const result = await aiGenerate(prompt, 8);
-    const r = result.toLowerCase();
-    if (r.includes('year') || r.includes('annual')) return 'Yearly';
-    if (r.includes('month')) return 'Monthly';
-    if (r.includes('biweek') || r.includes('bi-week')) return 'Biweekly';
-  } catch {
-    // fall through
-  }
-  return 'One-time';
-}
-
-// ═════════════════════════════════════════════════════════════════
-// 5. AI REFUND PAIRING
+// 4. AI REFUND PAIRING
 // ═════════════════════════════════════════════════════════════════
 
 export async function aiFindRefundMatch(
@@ -557,20 +497,20 @@ export async function aiFindRefundMatch(
   refundAmount: number,
   expenses: { id: string; vendor: string; amount: number; date: string }[],
 ): Promise<string | null> {
-  if (expenses.length === 0) return null;
+  // Only a purchase of the refund's own amount can be the one it returns. The
+  // answer strikes a purchase out of the month completely, and the model was
+  // offered every purchase in sixty days and sometimes picked the wrong one.
+  const sameAmount = expenses.filter((e) => Math.abs(e.amount - refundAmount) < 0.01);
+  if (sameAmount.length === 0) return null;
 
-  // Heuristic: exact amount match first
-  const exactMatch = expenses.find(e => Math.abs(e.amount - refundAmount) < 0.01);
-  if (exactMatch) {
-    // Check if vendors are similar enough
-    const rWords = refundVendor.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
-    const eWords = exactMatch.vendor.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
-    const overlap = rWords.filter(w => eWords.some(ew => ew.includes(w) || w.includes(ew)));
-    if (overlap.length > 0) return exactMatch.id;
-  }
+  const words = (name: string) => name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const refundWords = words(refundVendor);
+  const sharesAWord = sameAmount.find((e) =>
+    words(e.vendor).some((ew) => refundWords.some((w) => ew.includes(w) || w.includes(ew))));
+  if (sharesAWord) return sharesAWord.id;
 
   // AI fallback for vendor-name mismatches
-  const topExpenses = expenses.slice(0, 10);
+  const topExpenses = sameAmount.slice(0, 10);
   const prompt =
     `Refund: "${refundVendor}" $${refundAmount.toFixed(2)}\n` +
     `Expenses:\n` +
@@ -578,19 +518,16 @@ export async function aiFindRefundMatch(
     `\n\nWhich expense does this refund offset? Reply with the number, or NONE.`;
 
   try {
-    const result = await aiGenerate(prompt, 8);
-    const num = parseInt(result.match(/\d+/)?.[0] || '0');
-    if (num >= 1 && num <= topExpenses.length) {
-      return topExpenses[num - 1].id;
-    }
+    // The whole reply has to be the number. "NONE of the 3" is not a 3.
+    const picked = /^(\d{1,2})\.?$/.exec((await aiGenerate(prompt, 8)).trim());
+    return picked ? topExpenses[Number(picked[1]) - 1]?.id ?? null : null;
   } catch {
-    // fall through
+    return null;
   }
-  return null;
 }
 
 // ═════════════════════════════════════════════════════════════════
-// 6. "IS THIS ANOTHER ONE OF THOSE?"
+// 5. "IS THIS ANOTHER ONE OF THOSE?"
 // ═════════════════════════════════════════════════════════════════
 
 /**
@@ -806,8 +743,26 @@ const VENDOR_CORRECTIONS: Record<string, string> = {
 // polishVendor() call, which runs once per captured notification.
 const VENDOR_CORRECTION_ENTRIES = Object.entries(VENDOR_CORRECTIONS);
 
+/** Where a copied shop name runs on into the bank's next sentence. */
+const AFTER_THE_NAME = /[.,;:]?\s*[$£€]\s?\d|[.,;:]\s+(?=\S)|\s+(?:available|remaining)\s+(?:balance|credit)\b|\s+limit\s+left\b/i;
+
+/**
+ * Cut the bank's next sentence off a name the model copied too much of.
+ *
+ * It answers "Shell, Limit Left $300.00" and "Joe Pizza. Total This Week
+ * $44.00". A shop's name holds no figure in money and no talk of a balance, so
+ * the name ends where either begins. A stop after one or two letters is an
+ * abbreviation ("St. Hubert"), not the end of the name.
+ */
+function trimToShopName(raw: string): string {
+  const cut = raw.search(AFTER_THE_NAME);
+  if (cut < 1) return raw;
+  const head = raw.slice(0, cut).trim();
+  return /(?:^|\s)[A-Za-z]{1,2}$/.test(head) ? raw : head;
+}
+
 function polishVendor(raw: string): string {
-  let v = raw.trim();
+  let v = trimToShopName(raw.trim());
   v = v.replace(/^(?:SQ\s*\*|TST\s*\*|PP\s*\*|GOOGLE\s*\*|PAYPAL\s*\*)\s*/i, '');
 
   const vLower = v.toLowerCase();

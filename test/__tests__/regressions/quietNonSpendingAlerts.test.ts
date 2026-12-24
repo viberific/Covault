@@ -1,7 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseNotificationText, moneySentence } from '../../../app/lib/capture/deviceTransactionParser';
+import {
+  parseNotificationText,
+  moneySentence,
+  noticeScope,
+  refundScope,
+  PLAINLY_BOUGHT,
+  SHOP_NAMED_A_FAILURE,
+  BOUGHT_AT_A_SHOP,
+  AFTERTHOUGHT,
+  EARNED_TOO,
+} from '../../../app/lib/capture/deviceTransactionParser';
 import { parseCaptureOutcomes, isCaptureProblem, describeCaptureOutcome } from '../../../app/lib/capture/captureOutcome';
 
 /**
@@ -73,11 +83,11 @@ const hasAny = (text: string, list: string[]) => list.some((p) => normalize(text
 
 /** What the listener would decide about a piece of notification text. */
 const nativeSaysFailedCharge = (text: string) =>
-  hasAny(text, phrasesIn(LISTENER_JAVA, 'FAILED_CHARGE_PHRASES'));
+  hasAny(normalize(text).replace(SHOP_NAMED_A_FAILURE, ' '), phrasesIn(LISTENER_JAVA, 'FAILED_CHARGE_PHRASES'));
 
 const nativeSaysInformationalOnly = (text: string) => {
-  if (hasAny(text, phrasesIn(LISTENER_JAVA, 'BILL_NOTICE_PHRASES'))) return true;
-  if (hasAny(text, phrasesIn(LISTENER_JAVA, 'REFUND_PHRASES'))) return false;
+  if (hasAny(noticeScope(normalize(text)), phrasesIn(LISTENER_JAVA, 'BILL_NOTICE_PHRASES'))) return true;
+  if (hasAny(refundScope(normalize(text)), phrasesIn(LISTENER_JAVA, 'REFUND_PHRASES'))) return false;
   // Stop phrases count only in the sentence holding the money, and not in
   // the merchant's name ("$5.00 at Interest Bar").
   const clause = new RegExp(phrasesIn(LISTENER_JAVA, 'MERCHANT_CLAUSE')[0].replace(/\\\\/g, '\\'), 'g');
@@ -151,6 +161,9 @@ const REAL_PURCHASES = [
   // sentence. The listener used to stay quiet about these; the parser now
   // records them, so the listener must announce them.
   'Wealthsimple $7.00 at Interest Bar',
+  // A failure word that is the shop's name, and a notice after the purchase.
+  'You spent $9.00 at FAILED STATE BREWING',
+  'Purchase of $25.00 at KIDS R US has been approved. Your budget: $20 left',
   'TIM HORTONS #4412 $5.00 with Visa •••• 4321. Available credit is $4,201.33.',
 ];
 
@@ -176,6 +189,32 @@ describe('the mirrored lists', () => {
     const body = LISTENER_JAVA.slice(from, LISTENER_JAVA.indexOf('\n    }', from));
     expect(body).toContain('moneySentence(lower).replaceAll(MERCHANT_CLAUSE');
     expect(block(LISTENER_JAVA, 'MONEY_SENTENCE')).toContain('static String moneySentence(String lower)');
+  });
+
+  it.each([
+    ['PLAINLY_BOUGHT', PLAINLY_BOUGHT],
+    ['SHOP_NAMED_A_FAILURE', SHOP_NAMED_A_FAILURE],
+    ['BOUGHT_AT_A_SHOP', BOUGHT_AT_A_SHOP],
+    ['AFTERTHOUGHT', AFTERTHOUGHT],
+    ['EARNED_TOO', EARNED_TOO],
+  ])('reads the words around a charge with the same %s', (name, pattern) => {
+    const java = new RegExp(`Pattern ${name} = Pattern\\.compile\\("((?:[^"\\\\]|\\\\.)*)"\\);`)
+      .exec(block(LISTENER_JAVA, 'CHARGE_CONTEXT'))?.[1];
+    expect(java, `${name} is missing from the listener`).toBeTruthy();
+    expect(JSON.parse(`"${java}"`)).toBe(pattern.source);
+  });
+
+  it('applies them where the parser does', () => {
+    const body = (fn: string) => {
+      const from = LISTENER_JAVA.indexOf(`static boolean ${fn}(`);
+      return LISTENER_JAVA.slice(from, LISTENER_JAVA.indexOf('\n    }', from));
+    };
+    expect(body('looksNonFinancial')).toContain('PLAINLY_BOUGHT.matcher(lower).find()) return false');
+    expect(body('looksLikeFailedCharge')).toContain('SHOP_NAMED_A_FAILURE');
+    expect(body('looksInformationalOnly')).toContain('noticeScope(lower), BILL_NOTICE_PHRASES');
+    for (const fn of ['looksInformationalOnly', 'looksLikePreAuthHold', 'parserRefusesForWidget']) {
+      expect(body(fn)).toContain('refundScope(lower), REFUND_PHRASES');
+    }
   });
 
   it('matches them the way the parser does — lower-cased, whitespace collapsed', () => {

@@ -66,6 +66,13 @@ import { toVendorKey } from '../capture/deviceTransactionParser';
  * generated from the category-signal lists, because the bar here is stricter
  * than "not obviously wrong" (see the file header).
  *
+ * Also excluded: a chain whose name is an ordinary word or place, because the
+ * rule matches anything that STARTS with it. Teaching Indigo the bookstore
+ * also filed Indigo the car park, Westin filed Westinghouse, and Winners,
+ * Staples, Chapters, Milestones, Marshalls and Fairmont each caught somebody
+ * else's business the same way. These are taught one branch at a time, and
+ * merchantBranchRule.ts covers new branches once two agree.
+ *
  * Deliberately excluded, even though they are large and well known: every
  * grocery, pharmacy and big-box chain — Costco, Walmart, Loblaws, Sobeys,
  * Safeway, No Frills, Real Canadian Superstore, Metro, Shoppers Drug Mart,
@@ -99,15 +106,14 @@ const CHAIN_NAMES = [
   'Pizza Pizza', 'Pizzaville',
 
   // Sit-down
-  'The Keg', 'Cactus Club', "Moxie's", 'Milestones', "Montana's",
+  'The Keg', 'Cactus Club', "Moxie's", "Montana's",
   "Kelsey's", "Jack Astor's", 'Red Lobster', 'Olive Garden',
   "Applebee's", "Chili's", "Denny's", 'IHOP', 'Cracker Barrel',
   'Outback Steakhouse', "TGI Friday's", 'Buffalo Wild Wings',
 
   // Pure-play retail — one kind of store, everywhere it has a door.
-  'Dollarama', 'Dollar Tree', 'Winners', 'HomeSense', 'Marshalls',
-  'TJ Maxx', 'HomeGoods', 'Best Buy', 'Staples', 'Sport Chek',
-  'Foot Locker', 'Indigo', 'Chapters',
+  'Dollarama', 'Dollar Tree', 'HomeSense', 'TJ Maxx', 'HomeGoods',
+  'Best Buy', 'Sport Chek', 'Foot Locker',
 
   // Personal care
   'Sephora', 'Ulta', 'Sally Beauty', 'Great Clips', 'Supercuts',
@@ -117,7 +123,7 @@ const CHAIN_NAMES = [
   'Air Canada', 'WestJet', 'Porter Airlines', 'Delta Airlines',
   'United Airlines', 'American Airlines', 'Alaska Airlines',
   'Southwest Airlines', 'JetBlue', 'Marriott', 'Hilton', 'Hyatt',
-  'Sheraton', 'Westin', 'Fairmont', 'Best Western', 'Holiday Inn',
+  'Sheraton', 'Best Western', 'Holiday Inn',
   'Travelodge',
 ];
 

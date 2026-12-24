@@ -6,7 +6,7 @@ import CategoryPickerSheet from '../../CategoryPickerSheet';
 import Portal from '../../../common/Portal';
 import ConfirmModal from '../../../common/ConfirmModal';
 import type { NotificationRule, PatternType } from '../../../../lib/capture/notificationRules';
-import type { VendorOverride, MatchType } from '../../../../lib/vendors/useVendorOverrides';
+import type { CombineOutcome, VendorOverride, MatchType } from '../../../../lib/vendors/useVendorOverrides';
 import { toVendorKey } from '../../../../lib/capture/deviceTransactionParser';
 import { formatCurrency } from '../../../../lib/money/formatCurrency';
 import { parseLocalDate } from '../../../../lib/time/dateUtils';
@@ -157,7 +157,8 @@ interface LearnedRulesCardProps {
    */
   hiddenCategories?: string[];
   allTransactions?: Transaction[];
-  onDeleteVendorOverride: (overrideId: string) => void;
+  /** Resolves false when the rule is still there. */
+  onDeleteVendorOverride: (overrideId: string) => void | Promise<boolean>;
   onSetVendorCategory?: (vendorName: string, categoryId: string) => void;
   onSetProperName?: (vendorName: string, properName: string) => void;
   onCombineChainRules?: (params: {
@@ -165,7 +166,7 @@ interface LearnedRulesCardProps {
     removeIds: string[];
     chainRoot: string;
     alreadyCanonical: boolean;
-  }) => Promise<boolean>;
+  }) => Promise<CombineOutcome>;
   onSetExpandedVendorCategory?: (vendorName: string | null) => void;
   expandedVendorCategory?: string | null;
   isExpanded?: boolean;
@@ -334,16 +335,24 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
       const key = group.properName;
       setRemovingStaleKey(key);
       try {
+        let removed = 0;
         for (const rule of group.staleRules) {
-          await onDeleteVendorOverride(rule.id);
+          if ((await onDeleteVendorOverride(rule.id)) !== false) removed += 1;
         }
-        onToast?.({
-          message:
-            group.staleRules.length > 1
-              ? `Removed ${group.staleRules.length} unused rules for ${group.properName}`
-              : `Removed the unused rule for ${group.properName}`,
-          tone: 'info',
-        });
+        const total = group.staleRules.length;
+        onToast?.(removed < total
+          ? {
+              message: removed === 0
+                ? `The unused ${group.properName} ${total > 1 ? 'rules weren’t' : 'rule wasn’t'} removed. Try again.`
+                : `Removed ${removed} of ${total} unused rules for ${group.properName}. Try again for the rest.`,
+              tone: 'error',
+            }
+          : {
+              message: total > 1
+                ? `Removed ${total} unused rules for ${group.properName}`
+                : `Removed the unused rule for ${group.properName}`,
+              tone: 'info',
+            });
       } finally {
         setRemovingStaleKey(null);
       }
@@ -361,7 +370,7 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
         const removeIds = group.canonical
           ? group.branches.map((r) => r.id)
           : group.branches.slice(1).map((r) => r.id);
-        const combined = await onCombineChainRules({
+        const outcome = await onCombineChainRules({
           keepId,
           removeIds,
           chainRoot: group.chainRoot,
@@ -369,10 +378,14 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
         });
         const rowCount = group.branches.length + (group.canonical ? 1 : 0);
         onToast?.(
-          combined
+          outcome === 'combined'
             ? {
                 message: `Combined ${rowCount} ${group.properName} rules into one`,
                 tone: 'info',
+              }
+            : outcome === 'partly' ? {
+                message: `One rule now covers every ${group.properName}, but some of the old ones weren’t removed. Combine again to finish.`,
+                tone: 'error',
               }
             : {
                 // Never confirm a combine that did not happen: the rules are
@@ -763,7 +776,7 @@ const LearnedRulesCard: React.FC<LearnedRulesCardProps> = ({
                                     title: 'Remove this match pattern?',
                                     message: `Purchases announced as “${pattern.match_key || pattern.proper_name}” would stop filing themselves into ${rule.categoryName} and land in Review instead, until you categorise one and teach it again.`,
                                     confirmLabel: 'Remove it',
-                                    run: () => onDeleteVendorOverride(pattern.id),
+                                    run: () => { void onDeleteVendorOverride(pattern.id); },
                                   })}
                                   className="p-0.5 rounded text-slate-400 hover:text-rose-500 transition-colors"
                                   title="Remove pattern"

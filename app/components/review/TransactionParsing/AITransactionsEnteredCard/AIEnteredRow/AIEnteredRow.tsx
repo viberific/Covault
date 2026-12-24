@@ -332,11 +332,17 @@ const AIEnteredRow: React.FC<AIEnteredRowProps> = ({
     setIsApplyingBackfill(true);
     try {
       const result = await applyVendorBackfill(userId, backfillPrompt.matchKey, backfillPrompt.newVendor, 'exact');
-      setBackfillToast(result.updated > 0 ? `Renamed ${result.updated} historical ${result.updated === 1 ? 'transaction' : 'transactions'}` : null);
-      if (result.updated > 0) setTimeout(() => setBackfillToast(null), 3500);
-      setBackfillPrompt(null);
+      const older = (count: number) => `${count} older ${count === 1 ? 'purchase' : 'purchases'}`;
+      const renamed = result.updated > 0 ? `Renamed ${older(result.updated)}` : '';
+      const notRenamed = result.failed > 0 ? `${older(result.failed)} couldn’t be renamed` : '';
+      setBackfillToast([renamed, notRenamed].filter(Boolean).join('. ') || null);
+      if (renamed || notRenamed) setTimeout(() => setBackfillToast(null), 3500);
+      // Kept open while anything is left to rename, so the offer can be taken again.
+      if (result.failed === 0) setBackfillPrompt(null);
     } catch (err) {
       log.warn('[AIEnteredRow] backfill failed:', err);
+      setBackfillToast('The older purchases weren’t renamed. Try again.');
+      setTimeout(() => setBackfillToast(null), 3500);
     } finally {
       setIsApplyingBackfill(false);
     }

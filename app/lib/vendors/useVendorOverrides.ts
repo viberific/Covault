@@ -31,6 +31,12 @@ export interface VendorOverride {
   category_name?: string;
 }
 
+/**
+ * What combining a chain's rules came to. "partly" means the chain now has one
+ * rule for every branch and some branch rules are still beside it.
+ */
+export type CombineOutcome = 'combined' | 'partly' | 'unchanged';
+
 interface UseVendorOverridesOptions {
   userId?: string;
   /** The other person in the vault, when there is one. Their rules are read, never written. */
@@ -144,9 +150,11 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
   }, [partnerId, userId]);
 
   // ── Delete a vendor override ──
+  // Resolves false when the rule is still in the database, so no caller
+  // reports a removal that did not happen.
   const handleDeleteVendorOverride = useCallback(
-    async (overrideId: string) => {
-      if (!userId) return;
+    async (overrideId: string): Promise<boolean> => {
+      if (!userId) return false;
 
       const deletedOverride = vendorOverrides.find((vo) => vo.id === overrideId);
       const properName = deletedOverride?.proper_name;
@@ -173,7 +181,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
               '[TransactionParsing] Temp override has no category; skipping remote delete for',
               properName,
             );
-            return;
+            return false;
           }
           url =
             `/overrides?user_id=eq.${userId}` +
@@ -193,7 +201,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
           if (deletedOverride) {
             setVendorOverrides((prev) => [...prev, deletedOverride]);
           }
-          return;
+          return false;
         }
 
         if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
@@ -212,26 +220,32 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
           userId,
           deletedOverride?.match_key || toVendorKey(deletedOverride?.proper_name || ''),
         );
+        return true;
       } catch (err: any) {
         log.error('[TransactionParsing] Exception deleting vendor override:', err?.message || err);
         if (deletedOverride) {
           setVendorOverrides((prev) => [...prev, deletedOverride]);
         }
+        return false;
       }
     },
     [userId, vendorOverrides],
   );
 
   // ── Set or update a vendor's default category ──
+  //
+  // Resolves whether the rule is saved. It used to resolve either way and only
+  // log a failure, so the screen said "Learned" about a rule that did not
+  // exist and the shop went on being asked about.
   const handleSetVendorCategory = useCallback(
-    async (vendorName: string, categoryId: string) => {
-      if (!userId) return;
+    async (vendorName: string, categoryId: string): Promise<boolean> => {
+      if (!userId) return false;
 
       // categoryId is in app format 'budget:groceries'; find the budget to get DB name 'Groceries'
       const category = budgets.find((b) => b.id === categoryId);
       if (!category) {
         log.error('[TransactionParsing] Invalid category ID:', categoryId);
-        return;
+        return false;
       }
       const categoryName = category.name;
       // DB expects the Budgets enum value (e.g. 'Groceries'), not the app-format id
@@ -244,7 +258,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
       // was never really about.
       if (categoryName.trim().toLowerCase() === 'other') {
         log.debug(`[TransactionParsing] not teaching a rule for "${vendorName}" → Other`);
-        return;
+        return false;
       }
 
       const vendorKey = toVendorKey(vendorName);
@@ -270,6 +284,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
         return sameVendor && vo.category_id === categoryId;
       });
 
+      const tempId = `temp-${crypto.randomUUID()}`;
       try {
         if (existing) {
           setVendorOverrides((prev) =>
@@ -302,7 +317,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
                   : vo
               )
             );
-            return;
+            return false;
           }
 
           // Replace temp ID with real ID from DB response
@@ -318,7 +333,6 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
           // Everything else keeps its own exact key, unchanged.
           const { matchKey: effectiveMatchKey, matchType } = chainAwareMatchKey(vendorKey);
 
-          const tempId = `temp-${crypto.randomUUID()}`;
           const newOverride: VendorOverride = {
             id: tempId,
             proper_name: vendorName,
@@ -380,19 +394,21 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
                 // would be gone on the next launch and never filed anything.
                 log.error('[TransactionParsing] Vendor override was not saved (insert failed, no existing rule):', (await insertRes.text()).slice(0, 200));
                 setVendorOverrides((prev) => prev.filter((vo) => vo.id !== tempId));
-                return;
+                return false;
               }
             } else {
               const insertBody = await insertRes.text();
               const updateBody = await updateRes.text();
               log.error('[TransactionParsing] Error setting vendor override (insert failed:', insertBody.slice(0, 200), ', update failed:', updateBody.slice(0, 200), ')');
               setVendorOverrides((prev) => prev.filter((vo) => vo.id !== tempId));
-              return;
+              return false;
             }
           }
         }
       } catch (err: any) {
         log.error('[TransactionParsing] Exception setting vendor category:', err?.message || err);
+        setVendorOverrides((prev) => prev.filter((vo) => vo.id !== tempId));
+        return false;
       }
 
       // Volunteer the pair to the community pool — a no-op unless this
@@ -403,6 +419,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
       void contributeRule(userId, vendorKey, categoryName);
 
       setExpandedVendorCategory(null);
+      return true;
     },
     [userId, vendorOverrides, budgets],
   );
@@ -429,13 +446,13 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
       removeIds: string[];
       chainRoot: string;
       alreadyCanonical: boolean;
-    }): Promise<boolean> => {
+    }): Promise<CombineOutcome> => {
       const { keepId, removeIds, chainRoot, alreadyCanonical } = params;
-      if (!userId || removeIds.length === 0) return false;
+      if (!userId || removeIds.length === 0) return 'unchanged';
 
       if (!alreadyCanonical) {
         const keeper = vendorOverrides.find((vo) => vo.id === keepId);
-        if (!keeper) return false;
+        if (!keeper) return 'unchanged';
 
         setVendorOverrides((prev) =>
           prev.map((vo) =>
@@ -474,7 +491,7 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
                   : vo,
               ),
             );
-            return false;
+            return 'unchanged';
           }
         } catch (err: any) {
           log.error('[TransactionParsing] Exception combining chain rule:', err?.message || err);
@@ -485,14 +502,15 @@ export function useVendorOverrides({ userId, partnerId, budgets }: UseVendorOver
                 : vo,
             ),
           );
-          return false;
+          return 'unchanged';
         }
       }
 
+      let removed = 0;
       for (const id of removeIds) {
-        await handleDeleteVendorOverride(id);
+        if (await handleDeleteVendorOverride(id)) removed += 1;
       }
-      return true;
+      return removed === removeIds.length ? 'combined' : 'partly';
     },
     [userId, vendorOverrides, handleDeleteVendorOverride],
   );

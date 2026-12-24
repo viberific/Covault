@@ -8,7 +8,8 @@ type ScreenshotName = `mobile-${'dashboard' | 'manual-filled' | 'manual-invalid'
   | 'mobile-review-dark.png' | 'mobile-settings-light.png'
   | 'mobile-review-filing-dark.png' | 'mobile-review-rejected-dark.png'
   | 'mobile-review-mixed-shop-dark.png' | 'mobile-review-split-dark.png'
-  | 'mobile-manual-split-light.png' | 'mobile-away-dark.png';
+  | 'mobile-manual-split-light.png' | 'mobile-away-dark.png'
+  | 'mobile-account-unreachable-dark.png';
 
 async function capture(page: Page, name: ScreenshotName) {
   const directory = process.env.COVAULT_SCREENSHOT_DIR;
@@ -224,6 +225,21 @@ if (capturedAppHas('app/components/Dashboard/AutoFiledWhileAwayModal.tsx')) {
       await page.goto('/');
       await expect(page.getByText('Auto filed while you were gone', { exact: true })).toBeVisible();
       await capture(page, 'mobile-away-dark.png');
+    });
+  });
+}
+
+// Opened when the account cannot be reached and nothing is remembered of it.
+if (capturedAppHas('app/components/common/AccountUnreachable.tsx')) {
+  test.describe('dark PR screenshots of an account that could not be loaded', () => {
+    test.use({ screenshotTheme: 'dark' });
+
+    test('captures the screen offering another try', async ({ page }) => {
+      await page.route(/\/mock-supabase\/rest\/v1\/(?!rpc\/server_now)/, route => route.abort('internetdisconnected'));
+      await page.goto('/');
+      await expect(page.getByRole('heading', { name: 'Couldn’t load your account', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Try again', exact: true })).toBeEnabled();
+      await capture(page, 'mobile-account-unreachable-dark.png');
     });
   });
 }

@@ -53,7 +53,7 @@ public class CovaultNotificationPlugin extends Plugin {
                             event.put("vendor", json.optString("vendor", "Unknown Merchant"));
                             event.put("source_app", json.optString("source_app", ""));
                             event.put("raw_text", json.optString("raw_text", ""));
-                            event.put("timestamp", json.optLong("timestamp", System.currentTimeMillis()));
+                            putAlertParts(event, json);
                             event.put("from_scan", json.optBoolean("from_scan", false));
                             if (json.has("capture_notification_id")) {
                                 event.put("capture_notification_id",
@@ -518,7 +518,7 @@ public class CovaultNotificationPlugin extends Plugin {
                 event.put("vendor", json.optString("vendor", "Unknown Merchant"));
                 event.put("source_app", json.optString("source_app", ""));
                 event.put("raw_text", json.optString("raw_text", ""));
-                event.put("timestamp", json.optLong("timestamp", 0));
+                putAlertParts(event, json);
                 event.put("from_scan", true);
                 if (json.has("capture_notification_id")) {
                     event.put("capture_notification_id", json.optInt("capture_notification_id"));
@@ -665,6 +665,9 @@ public class CovaultNotificationPlugin extends Plugin {
                 .remove(WidgetDeltaStore.SNAPSHOT_KEY)
                 .remove(WidgetDeltaStore.DELTAS_KEY)
                 .remove(WidgetDeltaStore.RULES_KEY)
+                .remove(WidgetDeltaStore.AUTO_FILED_NOTE_KEY)
+                .remove(QuickFileReceiver.CHOICES_KEY)
+                .remove(NotificationListener.CAPTURE_LOG_PREF)
                 .remove(NotificationListener.SKIP_RULES_KEY)
                 .remove(NotificationListener.RECURRING_CHARGES_KEY)
                 .commit();
@@ -835,6 +838,23 @@ public class CovaultNotificationPlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+    /**
+     * The parts of the alert the web side cannot work out from its text: when it
+     * was posted, whether it came by email, and an email's sender and body.
+     *
+     * Without the last three every bank email was turned away, because an email
+     * is only read once its sender is known to be a bank. The post time is left
+     * out when it is unknown rather than filled in with the clock: it is what
+     * tells a repeated alert from a second purchase.
+     */
+    private static void putAlertParts(JSObject event, JSONObject json) {
+        long postTime = json.optLong("timestamp", 0L);
+        if (postTime > 0L) event.put("timestamp", postTime);
+        for (String part : new String[] { "channel", "title", "body" }) {
+            if (json.has(part)) event.put(part, json.optString(part, ""));
+        }
     }
 
     /** The two categories a capture's notification offered, if it offered any. */

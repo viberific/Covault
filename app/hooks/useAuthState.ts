@@ -14,6 +14,7 @@ import {
   type AccountDataScopeRef,
 } from '../lib/auth/accountScope';
 
+import { keptSessionNeedsRenewing, keptSessionUser } from '../lib/auth/keptSession';
 import { shouldShowOnboarding } from './onboardingState';
 
 export type AuthStatus = 'loading' | 'unauthenticated' | 'onboarding' | 'authenticated';
@@ -47,7 +48,8 @@ const isSessionValid = (): boolean => {
 interface UseAuthStateParams {
   setAppState: React.Dispatch<React.SetStateAction<AppState>>;
   setAuthState: React.Dispatch<React.SetStateAction<AuthStatus>>;
-  loadUserData: (userId: string, scope: AccountDataScope) => Promise<void>;
+  /** Resolving false means the account could not be read, so the next event tries again. */
+  loadUserData: (userId: string, scope: AccountDataScope) => Promise<void | boolean>;
   accountScopeRef?: AccountDataScopeRef;
 }
 
@@ -90,8 +92,8 @@ export const useAuthState = ({
       };
       const loadPromise = Promise.resolve()
         .then(() => loadUserData(userId, scope))
-        .then(() => {
-          if (isCurrentAccountDataScope(accountScopeRef, scope)) {
+        .then((read) => {
+          if (read !== false && isCurrentAccountDataScope(accountScopeRef, scope)) {
             lastLoadedScopeRef.current = scope;
           }
         })
@@ -186,6 +188,23 @@ export const useAuthState = ({
       return scope;
     };
 
+    // Launched without a connection, by somebody still signed in. Drawn from
+    // the copy on this phone; the renewed session that follows once the server
+    // can be reached loads the rest. See app/lib/auth/keptSession.ts.
+    const openKeptSession = (): boolean => {
+      const user = keptSessionUser();
+      if (!user || !isSessionValid()) return false;
+      const scope = mergeUser(mapUser(user));
+      setAuthState(prev => (prev === 'onboarding' || shouldShowOnboarding(user) ? 'onboarding' : 'authenticated'));
+      void maybeLoadUserData(scope);
+      return true;
+    };
+
+    // Not after the renewal: offline that is half a minute of loading screen,
+    // and online it is a round trip the remembered dashboard can cover. The
+    // load below waits for the renewed session by itself.
+    if (keptSessionNeedsRenewing()) openKeptSession();
+
     // Initial session check
     supabase.auth.getSession().then(({ data: { session } }) => {
       // An auth event is newer evidence than the startup session request. A
@@ -217,7 +236,7 @@ export const useAuthState = ({
         // they reached the dashboard having never seen the intro.
         setAuthState(shouldShowOnboarding(session.user) ? 'onboarding' : 'authenticated');
         maybeLoadUserData(scope, { forceReload: true });
-      } else {
+      } else if (!openKeptSession()) {
         setAuthState('unauthenticated');
       }
     }).catch(() => {
@@ -260,7 +279,7 @@ export const useAuthState = ({
         maybeLoadUserData(scope, {
           forceReload: event === 'SIGNED_IN',
         });
-      } else {
+      } else if (event !== 'INITIAL_SESSION' || !openKeptSession()) {
         clearSessionTimestamp();
         clearCachedAccessToken();
         // The next person on this phone should not see the last one's

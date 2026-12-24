@@ -206,12 +206,22 @@ describe('the native listener', () => {
     // durable queue carries it too — a capture drained hours later still has
     // to be able to clear the shade.
     expect(LISTENER_JAVA).toMatch(
-      /transaction\.put\("capture_notification_id",\s*\n?\s*captureNotificationId\(amount, vendor, rawText\)\);/,
+      /transaction\.put\("capture_notification_id",\s*\n?\s*captureNotificationId\(amount, vendor, rawText, postTime\)\);/,
     );
     expect(LISTENER_JAVA).toMatch(/nm\.notify\(dedupKey\.hashCode\(\), b\.build\(\)\);/);
     expect(LISTENER_JAVA).toMatch(
-      /static int captureNotificationId\([^)]*\) \{\s*\n\s*return captureDedupKey\(amount, vendor, rawText\)\.hashCode\(\);/,
+      /static int captureNotificationId\([^)]*\) \{\s*\n\s*return captureDedupKey\(amount, vendor, rawText, postTime\)\.hashCode\(\);/,
     );
+  });
+
+  it('gives the same purchase on another day a notification of its own', () => {
+    // Yesterday's coffee and today's share a shop and a price. Under one id,
+    // today's replaced yesterday's in the shade and dealing with either took
+    // down the other's.
+    const key = LISTENER_JAVA.slice(LISTENER_JAVA.indexOf('private static String captureDedupKey('));
+    const body = key.slice(0, key.indexOf('\n    }'));
+    expect(body).toMatch(/SimpleDateFormat\("yyyy-MM-dd"/);
+    expect(body).toContain('new java.util.Date(postTime)');
   });
 
   it('forgets the dedup entry when a notification is cancelled', () => {

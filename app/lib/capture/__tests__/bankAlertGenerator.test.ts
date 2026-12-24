@@ -15,7 +15,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { parseNotificationText, moneySentence } from '../deviceTransactionParser';
+import {
+  parseNotificationText,
+  moneySentence,
+  noticeScope,
+  refundScope,
+  SHOP_NAMED_A_FAILURE,
+} from '../deviceTransactionParser';
 import { listenerWithholdsWidgetDelta } from '../../../../test/listenerWidgetGate';
 
 let seed = 42;
@@ -37,6 +43,7 @@ const MERCHANTS: Array<[string, string]> = [
   ['ENMAX', 'enmax'], ['TELUS MOBILITY', 'telusmobility'], ['CITY OF CALGARY', 'cityofcalgary'],
   ['BUDGET RENT A CAR', 'budgetrentacar'], ['YOUR INDEPENDENT GROCER', 'yourindependentgrocer'],
   ['TST* LA CARNITA', 'lacarnita'], ['SQ *BLOOM CAFE', 'bloomcafe'],
+  ['SOL MARKET', 'solmarket'], ['PAD THAI HOUSE', 'padthaihouse'],
 ];
 const SHAPES: Array<(m: string, a: string) => string> = [
   (m, a) => `You spent ${a} at ${m}`,
@@ -62,7 +69,7 @@ const SHAPES: Array<(m: string, a: string) => string> = [
 ];
 const PREFIX = ['', '', 'TD: ', 'BMO: ', 'Scotiabank: ', 'CIBC Alert: ', 'Purchase alert\n', 'RBC Royal Bank\n', 'Tangerine: ', 'Neo Financial: ', '💳 '];
 const SUFFIX = ['', '', '.', ' on your card ending 1234.', '. Available balance: $1,204.19', '. Available credit is $4,201.33.',
-  '. Not you? Call 1-800-555-0199.', ' on Nov 27.', '\nCard ending 4410', '. Your available balance is $923.12', ' 🛍️'];
+  '. Not you? Call 1-800-555-0199.', '. You can request a refund within 30 days.', '. Your budget: $300 left', ' on Nov 27.', '\nCard ending 4410', '. Your available balance is $923.12', ' 🛍️'];
 
 function amounts(): Array<[string, number]> {
   return [['$12.34', 12.34], ['$1,234.56', 1234.56], ['$5.00', 5], ['$0.99', 0.99], ['$250.00', 250], ['CA$45.10', 45.10], ['$89.99', 89.99]];
@@ -136,9 +143,9 @@ const any = (text: string, list: string[]) => list.some(p => text.includes(p));
 function listenerStaysQuiet(raw: string): boolean {
   const lower = raw.toLowerCase().replace(/\s+/g, ' ').trim();
   if (any(lower, javaList('INCOME_PHRASES'))) return true;
-  if (any(lower, javaList('FAILED_CHARGE_PHRASES'))) return true;
-  if (any(lower, javaList('BILL_NOTICE_PHRASES'))) return true;
-  if (any(lower, javaList('REFUND_PHRASES'))) return false;
+  if (any(lower.replace(SHOP_NAMED_A_FAILURE, ' '), javaList('FAILED_CHARGE_PHRASES'))) return true;
+  if (any(noticeScope(lower), javaList('BILL_NOTICE_PHRASES'))) return true;
+  if (any(refundScope(lower), javaList('REFUND_PHRASES'))) return false;
   if (any(lower, javaList('PRE_AUTH_PHRASES'))) return true;
   const stop = any(moneySentence(lower).replace(merchantClause, ' '), javaList('STOP_PHRASES'));
   return stop && !any(lower, javaList('GO_PHRASES')) && !any(lower, javaList('WEAK_GO_PHRASES'));

@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi, beforeEach } from 'vitest';
+import { clearCachedAccessToken, setCachedAccessToken } from '../../api/apiHelpers';
 
 // We test the in-memory matching logic via a small re-export shim. The
 // network-dependent functions (count/apply) are tested with a mocked
@@ -8,6 +9,14 @@ const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
 
 import { normalizeVendorKey, countBackfillMatches, applyVendorBackfill } from '../vendorBackfill';
+
+// A session good for another hour. Without one every request waits out the
+// sign-in retries before it is sent.
+beforeAll(() => {
+  const payload = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }));
+  setCachedAccessToken(`header.${payload}.signature`);
+});
+afterAll(() => clearCachedAccessToken());
 
 describe('normalizeVendorKey', () => {
   it('lowercases and strips non-alphanumerics', () => {
@@ -90,7 +99,7 @@ describe('countBackfillMatches (in-memory semantics)', () => {
   });
 
   it('returns 0 when fetch fails', async () => {
-    fetchMock.mockResolvedValueOnce({ ok: false, json: async () => [] });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' });
     const n = await countBackfillMatches('user-1', 'amzn', 'exact');
     expect(n).toBe(0);
   });
@@ -149,21 +158,21 @@ describe('applyVendorBackfill', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('preserves sample of updated rows for toast', async () => {
-    fetchMock.mockResolvedValueOnce({
-      ok: true,
-      json: async () => [
-        { id: 'tx-1', vendor: 'AMZN MKTP' },
-        { id: 'tx-2', vendor: 'AMZN MKTP' },
-        { id: 'tx-3', vendor: 'AMZN MKTP' },
-      ],
-    });
-    fetchMock.mockResolvedValueOnce({
-      ok: true,
-      text: async () => '[]',
-    });
-    const result = await applyVendorBackfill('user-1', 'amznmktp', 'Amazon', 'exact');
-    expect(result.sample).toHaveLength(3);
-    expect(result.sample[0].vendor).toBe('Amazon');
+  const three = ['tx-1', 'tx-2', 'tx-3'].map((id) => ({ id, vendor: 'AMZN MKTP' }));
+
+  it('counts only what the database says it renamed', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => three });
+    fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify(three.slice(0, 1)) });
+    expect(await applyVendorBackfill('user-1', 'amznmktp', 'Amazon', 'exact')).toEqual({ updated: 1, failed: 2 });
+  });
+
+  it('does not claim a rename the database refused or never heard', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => three });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: async () => 'down' });
+    expect(await applyVendorBackfill('user-1', 'amznmktp', 'Amazon', 'exact')).toEqual({ updated: 0, failed: 3 });
+
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => three });
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await applyVendorBackfill('user-1', 'amznmktp', 'Amazon', 'exact')).toEqual({ updated: 0, failed: 3 });
   });
 });

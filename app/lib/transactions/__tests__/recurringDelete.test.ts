@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRecurringDeletePlan,
   planRecurringDelete,
-  recurringSeriesKey,
 } from '../recurringDelete';
+import { recurringSeriesKey } from '../recurringSeries';
 import { generateProjectedTransactions } from '../projectedTransactions';
 import type { Transaction } from '../../../types';
 

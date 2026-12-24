@@ -19,8 +19,12 @@ const REVIEW_QUEUE_KEY = 'covault_review_queue_v1';
 const REVIEW_QUEUE_EVENT = 'covault-review-queue-changed';
 const PROCESSED_NOTIFS_KEY = 'covault_processed_notifs_v1';
 
-/** Max entries to keep in the processed-notifications set (oldest trimmed beyond this) */
-const MAX_PROCESSED_NOTIFS = 500;
+/**
+ * Max entries to keep in the processed-notifications set (oldest trimmed beyond
+ * this). A capture writes two: its wording and day, and the same with its post
+ * time, which is what tells a second identical purchase from the first repeated.
+ */
+const MAX_PROCESSED_NOTIFS = 1000;
 
 /**
  * Max entries to keep in the review queue.
@@ -121,6 +125,11 @@ export function getNeedsReviewIdSet(): Set<string> {
 export function isNotificationProcessed(key: string): boolean {
   const keys = readJson<string[]>(PROCESSED_NOTIFS_KEY, []);
   return keys.includes(key);
+}
+
+/** Recorded keys sharing a prefix. Empty when nothing matches. */
+export function processedNotificationKeysStartingWith(prefix: string): string[] {
+  return readJson<string[]>(PROCESSED_NOTIFS_KEY, []).filter((key) => key.startsWith(prefix));
 }
 
 /**

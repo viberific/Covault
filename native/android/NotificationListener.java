@@ -726,7 +726,7 @@ public class NotificationListener extends NotificationListenerService {
     // NON_PURCHASE_PATTERNS_BEGIN
     private static final Pattern[] NON_PURCHASE_PATTERNS = {
         // Crypto price alerts: "ETH is down 5.06%", "BTC trading at $45k"
-        Pattern.compile("\\b(?:ETH|BTC|SOL|ADA|DOT|DOGE|XRP|MATIC|AVAX|LINK|LTC|USDT|USDC|BNB|SHIB)\\b.*?\\b(?:up|down|trading|price|market|rally|crash|surge|drop|gain|loss|fell|rose|climb)", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?<!\\bat )\\b(?:ETH|BTC|SOL|ADA|DOT|DOGE|XRP|MATIC|AVAX|LINK|LTC|USDT|USDC|BNB|SHIB)\\b.*?\\b(?:up|down|trading|price|market|rally|crash|surge|drop|gain|loss|fell|rose|climb)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("\\b(?:is\\s+)?trading\\s+at\\b", Pattern.CASE_INSENSITIVE),
         Pattern.compile("\\bmarket\\s+cap\\b", Pattern.CASE_INSENSITIVE),
         Pattern.compile("\\bprice\\s+alert\\b", Pattern.CASE_INSENSITIVE),
@@ -740,6 +740,18 @@ public class NotificationListener extends NotificationListenerService {
     };
     // NON_PURCHASE_PATTERNS_END
 
+    // How the wording around a charge changes what the lists mean: a shop's
+    // own name, and what the bank adds after stating a purchase. Explained at
+    // CHARGE_CONTEXT in the parser, and kept identical to it by
+    // quietNonSpendingAlerts.test.ts. All read lower-cased text.
+    // CHARGE_CONTEXT_BEGIN
+    private static final Pattern PLAINLY_BOUGHT = Pattern.compile("\\b(?:you\\s+(?:just\\s+)?(?:spent|paid|were\\s+charged)\\s+[a-z]{0,3}[$\u00A3\u20AC]\\s?\\d|card\\s+was\\s+charged|(?:a|your)\\s+(?:purchase|transaction)\\s+of\\s+[a-z]{0,3}[$\u00A3\u20AC]\\s?[\\d.,]+\\s+was)|(?<!\\b(?:save|get|earn|win|off|to|extra)\\s)[$\u00A3\u20AC]\\s?[\\d.,]+\\s+with\\s+(?:visa|mastercard|amex|debit|interac)\\b");
+    private static final Pattern SHOP_NAMED_A_FAILURE = Pattern.compile("(?:\\b(?:at|to|from)\\s+(?:the\\s+)?(?:failed|rejected|declined)\\s+(?!(?:due|because|on|for|by|as|and|at|your|payments?|transactions?|purchases?|charges?|transfers?|attempts?|cards?|debits?|withdrawals?|deposits?)\\b)(?=[a-z])|(?:^|[:.]\\s)(?:the\\s+)?(?:failed|rejected|declined)\\s+(?!(?:due|because|on|for|by|as|and|at|your|payments?|transactions?|purchases?|charges?|transfers?|attempts?|cards?|debits?|withdrawals?|deposits?)\\b)(?=[^.$]{2,40}\\byou\\s+(?:just\\s+)?spent\\b))");
+    private static final Pattern BOUGHT_AT_A_SHOP = Pattern.compile("(?:\\byou\\s+(?:(?:just\\s+)?spent|were\\s+charged)\\s+[a-z]{0,3}[$\u00A3\u20AC]\\s?[\\d.,]+\\s+(?:at|with|by)\\b|\\b(?:purchase|transaction|charged)\\b.{0,80}?\\bat\\b|[$\u00A3\u20AC]\\s?[\\d.,]+\\s+(?:spent\\s+)?at\\s|[$\u00A3\u20AC]\\s?[\\d.,]+\\s+with\\s+(?:visa|mastercard|amex|debit|interac)\\b|\\bmerchant:.{1,60}?\\bamount:)");
+    private static final Pattern AFTERTHOUGHT = Pattern.compile("\\b(?:if|can|could|may|eligible|policy|cash-?\\s?back|rewards?|points)\\b");
+    private static final Pattern EARNED_TOO = Pattern.compile("\\band\\s+(?:you\\s+)?(?:have\\s+)?(?:earned|got|received)\\s+(?:[a-z]{0,3}[$\u00A3\u20AC]\\s?[\\d.,]+\\s+(?:in\\s+)?)?cashback\\b");
+    // CHARGE_CONTEXT_END
+
     /**
      * True when the alert is one the web parser rejects on sight.
      *
@@ -748,6 +760,8 @@ public class NotificationListener extends NotificationListenerService {
      */
     static boolean looksNonFinancial(String text) {
         if (text == null || text.isEmpty()) return false;
+        String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
+        if (PLAINLY_BOUGHT.matcher(lower).find()) return false;
         for (Pattern pattern : NON_PURCHASE_PATTERNS) {
             if (pattern.matcher(text).find()) return true;
         }
@@ -792,6 +806,7 @@ public class NotificationListener extends NotificationListenerService {
         " paid you ", "you got $", "has arrived", "have arrived",
         "you got ca$", "you got us$",
         "was deposited", "were deposited",
+        "vous avez reçu", "virement reçu", "a été déposé",
     };
     // INCOME_PHRASES_END
 
@@ -849,6 +864,7 @@ public class NotificationListener extends NotificationListenerService {
         "was cancelled", "was canceled", "has been cancelled", "has been canceled",
         "payment returned", "returned unpaid",
         "has expired", "was not accepted",
+        "refusé", "a échoué", "annulé",
     };
     // FAILED_CHARGE_PHRASES_END
 
@@ -856,10 +872,7 @@ public class NotificationListener extends NotificationListenerService {
     static boolean looksLikeFailedCharge(String text) {
         if (text == null || text.isEmpty()) return false;
         String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
-        for (String phrase : FAILED_CHARGE_PHRASES) {
-            if (lower.contains(phrase)) return true;
-        }
-        return false;
+        return containsAny(SHOP_NAMED_A_FAILURE.matcher(lower).replaceAll(" "), FAILED_CHARGE_PHRASES);
     }
 
     /**
@@ -910,6 +923,24 @@ public class NotificationListener extends NotificationListenerService {
     }
     // MONEY_SENTENCE_END
 
+    /** Where bill-notice phrases count: not after a purchase has been stated. */
+    static String noticeScope(String lower) {
+        String sentence = moneySentence(lower);
+        if (!BOUGHT_AT_A_SHOP.matcher(sentence).find()) return lower;
+        return lower.substring(0, lower.indexOf(sentence) + sentence.length());
+    }
+
+    /** Where refund phrases count. See refundScope in the parser. */
+    static String refundScope(String lower) {
+        if (!BOUGHT_AT_A_SHOP.matcher(moneySentence(lower)).find()) return lower;
+        String upToMoney = noticeScope(lower);
+        StringBuilder counted = new StringBuilder(upToMoney);
+        for (String sentence : lower.substring(upToMoney.length()).split("(?<=[.!?])\\s")) {
+            if (!AFTERTHOUGHT.matcher(sentence).find()) counted.append(' ').append(sentence);
+        }
+        return EARNED_TOO.matcher(counted).replaceAll(" ");
+    }
+
     // STOP_PHRASES_BEGIN
     private static final String[] STOP_PHRASES = {
         "verification code", "security code", "otp", "passcode", "2fa", "password", "login",
@@ -924,6 +955,7 @@ public class NotificationListener extends NotificationListenerService {
         "roundup", "invested", "portfolio",
         "you saved", "order to buy", "order to sell", "recurring buy", "you bought $", "was filled",
         "order filled",
+        "solde", "relevé",
     };
     // STOP_PHRASES_END
 
@@ -947,6 +979,7 @@ public class NotificationListener extends NotificationListenerService {
     // REFUND_PHRASES_BEGIN
     private static final String[] REFUND_PHRASES = {
         "refund", "reversal", "reversed", "credited", "credit of", "cashback",
+        "rembours",
     };
     // REFUND_PHRASES_END
 
@@ -1034,7 +1067,7 @@ public class NotificationListener extends NotificationListenerService {
     static boolean looksLikePreAuthHold(String text) {
         if (text == null || text.isEmpty()) return false;
         String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
-        if (containsAny(lower, REFUND_PHRASES)) return false;
+        if (containsAny(refundScope(lower), REFUND_PHRASES)) return false;
         if (containsAny(lower, SETTLEMENT_PHRASES)) return false;
         if (containsAny(lower, PRE_AUTH_PHRASES)) return true;
         if (HELD_VERB.matcher(lower).find()) return true;
@@ -1060,8 +1093,8 @@ public class NotificationListener extends NotificationListenerService {
     static boolean looksInformationalOnly(String text) {
         if (text == null || text.isEmpty()) return false;
         String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
-        if (containsAny(lower, BILL_NOTICE_PHRASES)) return true;
-        if (containsAny(lower, REFUND_PHRASES)) return false;
+        if (containsAny(noticeScope(lower), BILL_NOTICE_PHRASES)) return true;
+        if (containsAny(refundScope(lower), REFUND_PHRASES)) return false;
         // Stop phrases count only outside the merchant's name, as in the
         // parser: "$5.00 at Portfolio Coffee" is a purchase.
         if (!containsAny(moneySentence(lower).replaceAll(MERCHANT_CLAUSE, " "), STOP_PHRASES)) return false;
@@ -1119,7 +1152,7 @@ public class NotificationListener extends NotificationListenerService {
     private static final Pattern TRANSFER_TO_OWN_ACCOUNT_RE = Pattern.compile(TRANSFER_TO_OWN_ACCOUNT);
     private static final Pattern INCOMING_E_TRANSFER_RE = Pattern.compile(INCOMING_E_TRANSFER);
     private static final Pattern OWN_ACCOUNT_PAYEE_RE = Pattern.compile(OWN_ACCOUNT_PAYEE);
-    private static final Pattern DOLLAR_AMOUNT_RE = Pattern.compile("[$\u00A3\u20AC]\\s?\\d");
+    private static final Pattern DOLLAR_AMOUNT_RE = Pattern.compile("[$\u00A3\u20AC]\\s?\\d|\\d\\s?[$\u20AC]");
 
     /**
      * True when the parser will turn this alert into no spending, for a reason
@@ -1130,7 +1163,7 @@ public class NotificationListener extends NotificationListenerService {
         String lower = normalizeForPhrases(text.toLowerCase(java.util.Locale.US));
         // A refund never adds spending: it strikes an old purchase through,
         // or is dropped when there is none to strike.
-        if (containsAny(lower, REFUND_PHRASES)) return true;
+        if (containsAny(refundScope(lower), REFUND_PHRASES)) return true;
         if (containsAny(lower, FUTURE_CHARGE_PHRASES) && !MONEY_ALREADY_MOVED_RE.matcher(lower).find()) return true;
         if (ACCOUNT_TO_ACCOUNT_RE.matcher(lower).find()) return true;
         if (TRANSFER_TO_OWN_ACCOUNT_RE.matcher(lower).find()) return true;
@@ -1224,6 +1257,18 @@ public class NotificationListener extends NotificationListenerService {
             Log.w(TAG, "Error loading monitored apps", e);
             return new HashSet<>();
         }
+    }
+
+    /**
+     * One piece of an alert's text, or "" when it has none.
+     *
+     * Read as a CharSequence. A bank that puts the amount in bold sends styled
+     * text, and getString answers nothing for that: the whole alert came
+     * through blank and the purchase was never captured.
+     */
+    private static String extraText(Bundle extras, String key) {
+        CharSequence value = extras.getCharSequence(key);
+        return value == null ? "" : value.toString();
     }
 
     /**
@@ -1357,14 +1402,14 @@ public class NotificationListener extends NotificationListenerService {
         if (extras == null) return;
 
         // Extract notification text
-        String title = extras.getString(Notification.EXTRA_TITLE, "");
-        String text = extras.getString(Notification.EXTRA_TEXT, "");
-        String bigText = extras.getString(Notification.EXTRA_BIG_TEXT, "");
+        String title = extraText(extras, Notification.EXTRA_TITLE);
+        String text = extraText(extras, Notification.EXTRA_TEXT);
+        String bigText = extraText(extras, Notification.EXTRA_BIG_TEXT);
 
         // Prefer bigText (expanded view) when available, otherwise use the
         // short text.  Concatenating both would duplicate content because
         // bigText typically contains the same message as text.
-        String body = (bigText != null && !bigText.isEmpty()) ? bigText : text;
+        String body = !bigText.isEmpty() ? bigText : text;
         String fullText = title + " " + body;
 
         // Forward any notification that looks financial: either from a known/
@@ -2167,7 +2212,7 @@ public class NotificationListener extends NotificationListenerService {
     // else in this file: nothing acts on this record. Losing it costs an empty
     // diagnostics list, never a purchase, so it must not make the capture path
     // wait on a disk write.
-    private static final String CAPTURE_LOG_PREF = "capture_outcomes";
+    static final String CAPTURE_LOG_PREF = "capture_outcomes";
     private static final int MAX_CAPTURE_LOG = 8;
     private static final Object CAPTURE_LOG_LOCK = new Object();
 
@@ -2662,13 +2707,21 @@ public class NotificationListener extends NotificationListenerService {
      * cancels by that id when the pipeline decides the alert was not a purchase
      * after all, and a second copy of this arithmetic drifting apart would mean
      * cancelling a notification that isn't there while the wrong one stays.
+     *
+     * The alert's own day is part of it. Yesterday's coffee and today's cost the
+     * same at the same shop, so without the day they shared one notification
+     * id: today's replaced yesterday's in the shade, and dealing with either
+     * one took down the other's.
      */
-    private static String captureDedupKey(Double amount, String vendor, String rawText) {
+    private static String captureDedupKey(Double amount, String vendor, String rawText, long postTime) {
         boolean haveVendor = vendor != null && !vendor.isEmpty();
         String dedupBasis = haveVendor
             ? vendor.toLowerCase()
             : "raw:" + Integer.toHexString((rawText == null ? "" : rawText).hashCode());
-        return dedupBasis + "|" + String.format(java.util.Locale.US, "%.2f", amount == null ? 0d : amount);
+        String key = dedupBasis + "|" + String.format(java.util.Locale.US, "%.2f", amount == null ? 0d : amount);
+        if (postTime <= 0) return key;
+        return key + "|" + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(new java.util.Date(postTime));
     }
 
     /**
@@ -2679,8 +2732,8 @@ public class NotificationListener extends NotificationListenerService {
      * process, and the web layer that drains it hours later needs to be able to
      * take the notification back down.
      */
-    static int captureNotificationId(Double amount, String vendor, String rawText) {
-        return captureDedupKey(amount, vendor, rawText).hashCode();
+    static int captureNotificationId(Double amount, String vendor, String rawText, long postTime) {
+        return captureDedupKey(amount, vendor, rawText, postTime).hashCode();
     }
 
     /**
@@ -2689,14 +2742,14 @@ public class NotificationListener extends NotificationListenerService {
      *         by the dedup below. False means the user has no Covault-side
      *         record of this purchase in the shade.
      */
-    private boolean notifyCaptured(Double amount, String vendor, String rawText, String[] quickFile) {
+    private boolean notifyCaptured(Double amount, String vendor, String rawText, long postTime, String[] quickFile) {
         // Nothing useful to show without an amount.
         if (amount == null) {
             Log.w(TAG, "CAPTURE-DIAG notify=skipped reason=no-amount");
             return false;
         }
         try {
-            String dedupKey = captureDedupKey(amount, vendor, rawText);
+            String dedupKey = captureDedupKey(amount, vendor, rawText, postTime);
             long now = System.currentTimeMillis();
             // Locked because cancelCaptureNotification prunes the same map from
             // whichever thread the web layer's cancel arrives on.
@@ -2886,7 +2939,8 @@ public class NotificationListener extends NotificationListenerService {
 
             boolean haveVendor = vendor != null && !vendor.isEmpty();
             String merchant = haveVendor ? vendor : "a subscription";
-            int id = ("recurring-seen:" + captureDedupKey(amount, vendor, null)).hashCode();
+            // No day: next month's notice is meant to replace this one.
+            int id = ("recurring-seen:" + captureDedupKey(amount, vendor, null, 0L)).hashCode();
 
             // Home, deliberately not ROUTE_REVIEW: there is nothing there for
             // this alert to review. Under its own request code: sharing the
@@ -3160,7 +3214,7 @@ public class NotificationListener extends NotificationListenerService {
             // whether the post succeeded, was collapsed as a duplicate, or was
             // skipped for a skip rule.
             transaction.put("capture_notification_id",
-                captureNotificationId(amount, vendor, rawText));
+                captureNotificationId(amount, vendor, rawText, postTime));
 
             // The two categories offered as buttons on the notification, for a
             // shop filed two ways. Carried on the capture so the app knows the
@@ -3196,7 +3250,7 @@ public class NotificationListener extends NotificationListenerService {
             // alert we never replaced.
             boolean notified = false;
             if (!captureQuietly && (!fromScan || !alreadySecured)) {
-                notified = notifyCaptured(amount, vendor, rawText, quickFile);
+                notified = notifyCaptured(amount, vendor, rawText, postTime, quickFile);
             }
 
             // Broadcast to the app

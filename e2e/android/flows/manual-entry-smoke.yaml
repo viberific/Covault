@@ -20,7 +20,10 @@ androidWebViewHierarchy: devtools
     id: "Clear search"
 - tapOn:
     id: "add-transaction-button"
-- assertVisible: "Manual Entry"
+# The emulator draws in software, so a first opening can outlast the default wait.
+- extendedWaitUntil:
+    visible: "Manual Entry"
+    timeout: 30000
 - assertVisible:
     id: "transaction-amount"
     focused: true

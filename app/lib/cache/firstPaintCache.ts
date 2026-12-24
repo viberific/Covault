@@ -27,6 +27,7 @@
 
 import { log } from '../observability/log';
 import { sortBudgets } from '../budgets/budgetOrder';
+import type { EntitlementUser } from '../auth/entitlement';
 import type { BudgetCategory, Transaction } from '../../types';
 
 const CACHE_KEY = 'covault_first_paint_v1';
@@ -48,6 +49,12 @@ export interface FirstPaintSnapshot {
   budgets: BudgetCategory[];
   hiddenCategories: string[];
   monthlyIncome: number;
+  /**
+   * What decided that this account may use the app, as last read. Without it
+   * the rest of the snapshot was hidden behind a loading screen until the
+   * settings arrived, which offline was never.
+   */
+  access?: EntitlementUser;
 }
 
 /**
@@ -78,6 +85,7 @@ export function readFirstPaintCache(userId: string): FirstPaintSnapshot | null {
         ? (parsed.hiddenCategories as string[])
         : [],
       monthlyIncome: Number(parsed.monthlyIncome) || 0,
+      access: parsed.access && typeof parsed.access === 'object' ? parsed.access as EntitlementUser : undefined,
     };
   } catch (err: any) {
     log.debug('[firstPaintCache] read failed:', err?.message || err);

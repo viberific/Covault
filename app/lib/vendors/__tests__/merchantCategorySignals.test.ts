@@ -278,3 +278,20 @@ describe('detectMerchantSignal — named chains', () => {
     expect(detectMerchantSignal('BEST BUY 977')?.kind).toBe('shopping');
   });
 });
+
+describe('a shared word is not the business', () => {
+  it.each([
+    'Kitchen Stuff Plus', 'Pub Mobile', 'Nails and Lumber Hardware', 'Brow Family Clinic', 'Delta Dental',
+    'Delta Community Centre', 'Gap Insurance', 'Auto Spa', 'Fairmont Pharmacy', 'Staples Center', 'Indigo Parking',
+  ])('%s says nothing', (name) => {
+    expect(detectMerchantSignal(name)).toBeNull();
+  });
+
+  it.each([
+    ['Henry Kitchen', 'dining'], ['Pub 340', 'dining'], ['Hardware Cafe', 'dining'], ['Lola Nails', 'personal'],
+    ['Brow House', 'personal'], ['Delta', 'travel'], ['Delta Air 0062', 'travel'], ['Delta Hotels Calgary', 'travel'],
+    ['Gap Chinook', 'shopping'], ['Staples', 'shopping'],
+  ])('%s still reads as %s', (name, kind) => {
+    expect(detectMerchantSignal(name)?.kind).toBe(kind);
+  });
+});

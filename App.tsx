@@ -3,8 +3,8 @@ import { Capacitor } from '@capacitor/core'; // Added safety check
 import { App as CapApp } from '@capacitor/app';
 import Auth from './app/components/Auth';
 import Dashboard from './app/components/Dashboard';
-import Onboarding from './app/components/Onboarding';
 import FullScreenLoader from './app/components/common/FullScreenLoader';
+import AccountUnreachable from './app/components/common/AccountUnreachable';
 import SubscriptionRequired from './app/components/subscription';
 import { getEntitlementStatus } from './app/lib/auth/entitlement';
 import { serverNow } from './app/lib/time/serverClock';
@@ -16,10 +16,12 @@ import { removeAllReceipts } from './app/lib/receipts/receiptStorage';
 import { useAuthState, AuthStatus } from './app/hooks/useAuthState';
 import { useDeepLinks } from './app/hooks/useDeepLinks';
 import { useHardwareBack } from './app/hooks/useHardwareBack';
+import { useCaptureRefresh } from './app/hooks/useCaptureRefresh';
 import { useNotificationListener } from './app/hooks/useNotificationListener';
 import { useNotificationSetupCompletion } from './app/hooks/useNotificationSetupCompletion';
 import { covaultNotification, autoDetectAndSaveMonitoredApps } from './app/lib/native/covaultNotification';
 import { loadBankingAppsFromDB } from './app/lib/capture/bankingApps';
+import { useRetryAccountLoad } from './app/hooks/useRetryAccountLoad';
 import { useAppTheme } from './app/hooks/useAppTheme';
 import { useAppUpdate } from './app/hooks/useAppUpdate';
 import { getInstalledVersionCode } from './app/lib/native/appUpdate';
@@ -35,16 +37,19 @@ import { resolveToastMessage } from './app/lib/ui/toastSubject';
 import { callRpc } from './app/lib/api/apiHelpers';
 import { appErrorMessage } from './app/lib/ui/appErrorMessage';
 import { deleteAccountErrorMessage } from './app/lib/auth/accountDeletion';
+import { keptSessionUser } from './app/lib/auth/keptSession';
 import { forgetAccountOnPhone } from './app/lib/auth/forgetAccountOnPhone';
 import { DEFAULT_SETTINGS } from './app/lib/settings/defaultSettings';
 import { isCurrentAccountDataScope, type AccountDataScopeRef } from './app/lib/auth/accountScope';
+
+// Seen once per account, so it is not part of what every launch reads.
+const Onboarding = React.lazy(() => import('./app/components/Onboarding'));
 
 // `Toast` lives in types.ts because Dashboard and the Review page raise their
 // own (e.g. Undo after filing a captured transaction) and importing it from
 // here would point them back at their own parent.
 
 const SETTINGS_KEY = 'covault_settings';
-const SCAN_PROCESSING_DELAY_MS = 2000;
 const SCAN_INTERVAL_MS = 5 * 60 * 1000;
 
 // Fixed: Added check for 'window' so Vercel doesn't crash during build
@@ -196,16 +201,35 @@ const App: React.FC = () => {
   // it a moment earlier — a strip repeating it back is one message too many.
   // The toast element below stays for the things the user did not ask for:
   // errors, and the Undo after a captured purchase files itself.
+
+  // Set when the last load could not reach this account's settings, to the
+  // sign-in it was for, so it says nothing about the next person's.
+  const [unreadGeneration, setUnreadGeneration] = useState<number | null>(null);
+  const accountUnread = unreadGeneration !== null && unreadGeneration === renderedAccountScope.generation;
+  const [accountLoading, setAccountLoading] = useState(false);
   const loadUserDataWithState = useCallback(
-    async (userId: string, scope: AccountDataScopeRef['current']) => {
+    async (userId: string, scope: AccountDataScopeRef['current']): Promise<boolean> => {
+      setAccountLoading(true);
+      let read = false;
       try {
-        await loadUserData(userId, scope);
+        read = (await loadUserData(userId, scope)) !== false;
       } catch (error) {
         log.error('[loadUserDataWithState] Error:', error);
       }
+      if (isCurrentAccountDataScope(accountScopeRef, scope)) {
+        setUnreadGeneration(read ? null : scope.generation);
+        setAccountLoading(false);
+      }
+      return read;
     },
     [loadUserData],
   );
+
+  const reloadAccount = useCallback(() => {
+    const scope = accountScopeRef.current;
+    if (scope.userId) void loadUserDataWithState(scope.userId, scope);
+  }, [loadUserDataWithState]);
+  useRetryAccountLoad(accountUnread, reloadAccount);
 
   useAuthState({ setAppState, setAuthState, loadUserData: loadUserDataWithState, accountScopeRef });
   useDeepLinks();
@@ -215,10 +239,6 @@ const App: React.FC = () => {
   // network answers. See lib/firstPaintCache.ts.
   useFirstPaintCache(appState, accountScopeRef);
 
-  // Pre-load the on-device AI model in the background so the first
-  // notification doesn't pay the ~60MB download + WASM init cost. We
-  // fire-and-forget; if it fails the AI fallback just won't be available
-  // and the regex parser handles everything.
   // The haptics helpers are called from deep in the tree (row accept, bulk
   // accept, delete), so the preference lives in module state rather than being
   // threaded through every call site.
@@ -226,11 +246,13 @@ const App: React.FC = () => {
     setHapticsEnabled(appState.settings.haptics_enabled !== false);
   }, [appState.settings.haptics_enabled]);
 
+  // Warm up the on-device AI model so the first alert that needs it does not
+  // wait for it to start. Only a model already on the phone: fetching it is
+  // useAIModelOnDevice's job, which waits for a connection that is not metered.
+  // This used to fetch 70 MB at every launch without asking what it was on.
   useEffect(() => {
-    preloadAIModel().catch(() => {
-      // Already logged inside preloadAIModel; no need to spam.
-    });
-  }, []);
+    if (appState.settings.notificationsEnabled) void preloadAIModel();
+  }, [appState.settings.notificationsEnabled]);
 
   // Recurring charges are NOT written to the database.
   //
@@ -279,10 +301,10 @@ const App: React.FC = () => {
     return () => { cancelled = true; };
   }, []);
 
-  const handleAIProcessingResult = useCallback(async () => {
-    if (appState.user?.id) {
-      await loadTransactions(appState.user.id);
-    }
+  const handleAIProcessingResult = useCaptureRefresh(appState.user?.id, loadTransactions);
+
+  const handleQuickFiled = useCallback(() => {
+    if (appState.user?.id) void loadTransactions(appState.user.id);
   }, [appState.user?.id, loadTransactions]);
 
   // Notices notification access being granted while the user was away in
@@ -328,8 +350,7 @@ const App: React.FC = () => {
     onTransactionDetected: handleAddTransaction,
     onAutoAcceptedTransaction: handleAutoAcceptedTransaction,
     onAIProcessingResult: handleAIProcessingResult,
-    // A purchase filed from its notification's buttons: the same reload.
-    onQuickFiled: handleAIProcessingResult,
+    onQuickFiled: handleQuickFiled,
   });
 
   const refreshMonitoredAppsAndScan = useCallback(async () => {
@@ -345,45 +366,26 @@ const App: React.FC = () => {
     await refreshMonitoredAppsAndScan();
   }, [refreshMonitoredAppsAndScan]);
 
-  const prevNotificationsEnabled = useRef(appState.settings.notificationsEnabled);
-  useEffect(() => {
-    const wasEnabled = prevNotificationsEnabled.current;
-    const isEnabled = appState.settings.notificationsEnabled;
-    prevNotificationsEnabled.current = isEnabled;
-
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-    if (!wasEnabled && isEnabled && Capacitor.isNativePlatform()) {
-      const userId = appState.user?.id;
-      (async () => {
-        await refreshMonitoredAppsAndScan();
-        if (userId) {
-          timeoutId = setTimeout(() => loadTransactions(userId), SCAN_PROCESSING_DELAY_MS);
-        }
-      })();
-    }
-
-    return () => {
-      if (timeoutId != null) clearTimeout(timeoutId);
-    };
-  }, [appState.settings.notificationsEnabled, appState.user?.id, loadTransactions, refreshMonitoredAppsAndScan]);
-
+  // Read whatever is already in the notification shade when capture is on, or
+  // has just been switched on, and look again every few minutes. What is found
+  // goes through the capture pipeline, which puts it on screen itself.
+  //
+  // Only the shade is looked at again. Which banks are installed is checked
+  // once here and on a manual refresh; asking Android for every app on the
+  // phone twelve times an hour found the same answer each time.
   useEffect(() => {
     if (!appState.settings.notificationsEnabled || !covaultNotification || !Capacitor.isNativePlatform()) {
       return;
     }
 
-    // Immediately process existing notifications when parsing is already enabled.
     refreshMonitoredAppsAndScan().catch(e => {
       log.warn('[initial periodic scan] Error:', e);
     });
 
-    const intervalId = setInterval(async () => {
-      try {
-        await refreshMonitoredAppsAndScan();
-      } catch (e) {
+    const intervalId = setInterval(() => {
+      covaultNotification?.scanActiveNotifications().catch((e: unknown) => {
         log.warn('[periodic scan] Error:', e);
-      }
+      });
     }, SCAN_INTERVAL_MS);
 
     return () => {
@@ -479,11 +481,19 @@ const App: React.FC = () => {
   const handleSignOut = useCallback(async () => {
     const scope = renderedAccountScope;
     if (!scope.userId || !isCurrentAccountDataScope(accountScopeRef, scope)) return;
-    await supabase.auth.signOut();
+    // A sign-in too old to use offline cannot be ended offline either, and the
+    // library says so with an error rather than throwing. The person is then
+    // still signed in, so nothing is forgotten and the screen says so.
+    const result = await supabase.auth.signOut();
+    if (result?.error && keptSessionUser()) {
+      log.error('[Auth] Sign-out failed:', result.error.message);
+      setToast({ tone: 'error', message: 'You’re still signed in. Check your connection, then sign out again.' });
+      return;
+    }
     // After the sign-out, so the dashboard is gone and cannot push the widget
     // its figures again in between.
     await forgetAccountOnPhone(scope.userId, 'signed-out');
-  }, [renderedAccountScope]);
+  }, [renderedAccountScope, setToast]);
 
   // No Play Billing purchase flow exists yet (see docs/ARCHITECTURE.md,
   // section 6) — this is the honest placeholder until that's built, rather
@@ -591,16 +601,22 @@ const App: React.FC = () => {
       )}
       {authState === 'unauthenticated' && <Auth onSignIn={() => setAuthState('authenticated')} />}
       {authState === 'onboarding' && (
-        <Onboarding
-          key={`${renderedAccountScope.userId ?? 'signed-out'}:${renderedAccountScope.generation}`}
-          onComplete={handleOnboardingComplete}
-          onGenerateLinkCode={handleGenerateLinkCode}
-          onJoinWithCode={handleJoinWithCode}
-          onCheckForPartner={handleCheckForPartner}
-          setup={onboardingSetup}
-        />
+        <React.Suspense fallback={<FullScreenLoader />}>
+          <Onboarding
+            key={`${renderedAccountScope.userId ?? 'signed-out'}:${renderedAccountScope.generation}`}
+            onComplete={handleOnboardingComplete}
+            onGenerateLinkCode={handleGenerateLinkCode}
+            onJoinWithCode={handleJoinWithCode}
+            onCheckForPartner={handleCheckForPartner}
+            setup={onboardingSetup}
+          />
+        </React.Suspense>
       )}
-      {authState === 'authenticated' && entitlementStatus === 'checking' && <FullScreenLoader />}
+      {authState === 'authenticated' && entitlementStatus === 'checking' && (
+        accountUnread
+          ? <AccountUnreachable isRetrying={accountLoading} onRetry={reloadAccount} onSignOut={() => { void handleSignOut(); }} />
+          : <FullScreenLoader />
+      )}
       {authState === 'authenticated' && entitlementStatus === 'locked' && (
         <SubscriptionRequired
           reason={appState.user?.subscription_status === 'expired' ? 'subscription_ended' : 'trial_ended'}

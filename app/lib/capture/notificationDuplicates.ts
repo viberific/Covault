@@ -1,5 +1,10 @@
 import { fuzzyVendorMatch, normalizeVendorForDedup } from '../vendors/formatVendorName';
-import { hasPairedEmail, isBankSourcedRow, isEmailSourcedRow } from './captureChannel';
+import {
+  hasPairedEmail,
+  isAnotherAlertFromSameApp,
+  isBankSourcedRow,
+  isEmailSourcedRow,
+} from './captureChannel';
 import { daysApart, isSameCharge, type ChargeLike } from '../transactions/duplicateCharge';
 
 /** Amounts closer than this are treated as the same reported charge. */
@@ -10,6 +15,7 @@ export interface NotificationTransactionCandidate {
   vendor: string | null | undefined;
   amount: number | string;
   date: string;
+  raw_notification?: string | null;
 }
 
 export interface CapturedPurchase {
@@ -17,6 +23,10 @@ export interface CapturedPurchase {
   aliases: readonly string[];
   amount: number;
   date: string;
+  /** The bank app that announced it, when it came from one. */
+  packageName?: string;
+  /** When that app posted the alert, when the phone said. */
+  notifiedAt?: number;
 }
 
 export type NotificationDuplicateDecision<T extends NotificationTransactionCandidate> =
@@ -25,13 +35,10 @@ export type NotificationDuplicateDecision<T extends NotificationTransactionCandi
   | { kind: 'none' };
 
 export interface BankCaptureCandidate extends NotificationTransactionCandidate {
-  raw_notification?: string | null;
   source?: string | null;
 }
 
-export interface EmailCaptureCandidate extends NotificationTransactionCandidate {
-  raw_notification?: string | null;
-}
+export type EmailCaptureCandidate = NotificationTransactionCandidate;
 
 export interface InsertedChargeCandidate {
   id: string;
@@ -60,9 +67,11 @@ export function matchesCapturedVendor(
 /**
  * Classify an already-recorded nearby purchase without performing I/O.
  *
- * Only a same-day, near-exact match is a hard skip. Other matches remain
- * visible as possible duplicates so a real second purchase is never silently
- * lost. The closest amount is surfaced when there is more than one candidate.
+ * Only a same-day, near-exact match is a hard skip, and not even that when the
+ * same bank app announced the two well apart: the second coffee of the day costs
+ * what the first one did. Other matches remain visible as possible duplicates so
+ * a real second purchase is never silently lost. The closest amount is surfaced
+ * when there is more than one candidate.
  */
 export function findNotificationDuplicate<T extends NotificationTransactionCandidate>(
   existing: readonly T[],
@@ -71,7 +80,8 @@ export function findNotificationDuplicate<T extends NotificationTransactionCandi
   const hardMatch = existing.find((transaction) =>
     transaction.date === purchase.date &&
     Math.abs(Number(transaction.amount) - purchase.amount) < NOTIFICATION_AMOUNT_TOLERANCE &&
-    matchesCapturedVendor(transaction.vendor, purchase.vendor, purchase.aliases),
+    matchesCapturedVendor(transaction.vendor, purchase.vendor, purchase.aliases) &&
+    !isAnotherAlertFromSameApp(transaction, purchase),
   );
   if (hardMatch) return { kind: 'hard', transaction: hardMatch };
 

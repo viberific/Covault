@@ -403,6 +403,7 @@ const TourDemoScreen: React.FC<TourDemoScreenProps> = ({ stage = 'home', fixture
           onChangeBudgetMode={NOOP}
           budgets={budgets}
           transactions={thisMonthTransactions}
+          report={{ budgets, monthlyIncome: demoUser?.monthlyIncome ?? 0 }}
           onClose={NOOP}
           onUpdateSettings={NOOP}
           onUpdateUserIncome={NOOP}

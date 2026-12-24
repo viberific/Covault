@@ -9,7 +9,7 @@ import {
   looksLikeWrongColumn,
   worthRetryingWithFreshToken,
 } from '../lib/budgets/budgetFallback';
-import type { BudgetCategory, Transaction } from '../types';
+import type { AppState, BudgetCategory, Transaction } from '../types';
 import {
   REST_BASE,
   getAuthHeaders,
@@ -18,7 +18,9 @@ import {
   DEFAULT_MONTHLY_INCOME,
   callRpc,
 } from '../lib/api/apiHelpers';
-import { syncServerClock } from '../lib/time/serverClock';
+import { fetchAllRows } from '../lib/api/fetchAllRows';
+import { getEntitlementStatus } from '../lib/auth/entitlement';
+import { serverNow, syncServerClock } from '../lib/time/serverClock';
 import { getLocalToday } from '../lib/time/dateUtils';
 import {
   readPartnerSummary,
@@ -37,6 +39,12 @@ import {
 } from '../lib/auth/accountScope';
 
 /** Merge incoming transactions into existing ones, deduplicating by ID. */
+/**
+ * Past this many rows, asking for them by id is a longer request than asking
+ * for the history.
+ */
+const MAX_ROWS_BY_ID = 50;
+
 function mergeTransactions(existing: Transaction[], incoming: Transaction[]): Transaction[] {
   const incomingIds = new Set(incoming.map(t => t.id));
   return [...existing.filter(t => !incomingIds.has(t.id)), ...incoming];
@@ -89,6 +97,7 @@ export const useDataLoading = ({
   const readGateRef = useRef<ReadGate | null>(null);
   if (!readGateRef.current) readGateRef.current = createReadGate();
   const transactionReads = readGateRef.current;
+  const wholeReadsInFlight = useRef(0);
 
   // ── The linked partner, remembered between loads ──
   //
@@ -372,8 +381,10 @@ export const useDataLoading = ({
   );
 
   // Load user settings from Supabase (monthly_income, etc.)
+  // Resolves whether they were read, so a launch that could not reach them is
+  // tried again. See app/hooks/useRetryAccountLoad.ts.
   const loadUserSettings = useCallback(
-    async (userId: string, scope: AccountDataScope) => {
+    async (userId: string, scope: AccountDataScope): Promise<boolean> => {
       try {
         const BASE_COLUMNS =
           'monthly_income,theme_selected,trial_started_at,trial_ends_at,trial_consumed,' +
@@ -398,7 +409,7 @@ export const useDataLoading = ({
         );
 
         if (!res.ok) {
-          if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
+          if (!isCurrentAccountDataScope(accountScopeRef, scope)) return false;
           res = await restFetch(
             `/settings?select=${BASE_COLUMNS}&user_id=eq.${userId}`,
             { cache: 'no-store' },
@@ -407,11 +418,11 @@ export const useDataLoading = ({
 
         if (!res.ok) {
           log.error('[loadUserSettings] failed:', res.status);
-          return;
+          return false;
         }
         
         const rows = await res.json();
-        if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
+        if (!isCurrentAccountDataScope(accountScopeRef, scope)) return false;
 
         if (rows && rows.length > 0) {
           const rawMonthlyIncome = rows[0].monthly_income;
@@ -513,7 +524,9 @@ export const useDataLoading = ({
         }
       } catch (err: any) {
         log.error('[loadUserSettings] exception:', err?.message || err);
+        return false;
       }
+      return true;
     },
     [accountScopeRef, setAppState],
   );
@@ -524,56 +537,79 @@ export const useDataLoading = ({
    * one, and conflating them is how a failed read empties the dashboard.
    */
   const fetchTransactionsFor = useCallback(
-    async (userId: string, scope: AccountDataScope): Promise<Transaction[] | null> => {
-      const res = await restFetch(
-        `/transactions?select=*&user_id=eq.${userId}&order=date.desc`,
-        // The settings read has said this for a while, for the same reason.
-        // A capture's whole purpose is that the list is different now, so a
-        // cached answer to "what are my transactions" is always the wrong one.
-        { cache: 'no-store' },
+    async (userId: string, scope: AccountDataScope, ids?: string[]): Promise<Transaction[] | null> => {
+      const only = ids ? `&id=in.(${ids.map((id) => `"${id.replace(/"/g, '')}"`).join(',')})` : '';
+      const history = await fetchAllRows<any>(
+        `/transactions?select=*&user_id=eq.${userId}${only}&order=date.desc,id.desc`,
       );
-      const body = await res.text();
       if (!isCurrentAccountDataScope(accountScopeRef, scope)) return null;
-      log.debug(
-        '[loadTransactions] status:',
-        res.status,
-        'body:',
-        body.slice(0, 300),
-      );
 
-      if (!res.ok) {
-        const msg = `Load transactions failed (${res.status}): ${body.slice(0, 200)}`;
+      if (!history.ok) {
+        const msg = `Load transactions failed (${history.status}): ${history.body.slice(0, 200)}`;
         log.error(msg);
-        if (isCurrentAccountDataScope(accountScopeRef, scope)) setDbError(msg);
+        setDbError(msg);
         return null;
       }
+      log.debug('[loadTransactions] rows:', history.rows.length);
 
-      const data = JSON.parse(body);
-      if (!data || data.length === 0) return [];
-
-      const transactions: Transaction[] = [];
-      for (const row of data) {
+      // By id, so a row that shifts between two pages because something was
+      // captured meanwhile is not counted twice.
+      const byId = new Map<string, Transaction>();
+      for (const row of history.rows) {
         try {
-          transactions.push(fromSupabaseTransaction(row));
+          const transaction = fromSupabaseTransaction(row);
+          byId.set(transaction.id, transaction);
         } catch (mapErr: any) {
           log.warn('[loadTransactions] Skipping invalid row:', row?.id, mapErr?.message);
         }
       }
-      return transactions;
+      return [...byId.values()];
     },
     [accountScopeRef, fromSupabaseTransaction, setDbError],
   );
 
   // Load transactions from Supabase via raw fetch
   // When merge is true, new transactions are appended to existing ones (used for partner data)
+  /**
+   * `ids` re-reads those rows alone, for a change whose rows are known. Filing
+   * one purchase, or capturing one, used to fetch every purchase the household
+   * has ever made, twice over with a partner.
+   */
   const loadTransactions = useCallback(
     async (
       userId: string,
-      { merge = false, scope: providedScope }: { merge?: boolean; scope?: AccountDataScope } = {},
+      { merge = false, scope: providedScope, ids }: { merge?: boolean; scope?: AccountDataScope; ids?: string[] } = {},
     ) => {
       const scope = providedScope ?? captureAccountDataScope(accountScopeRef, userId);
       if (!scope || !isCurrentAccountDataScope(accountScopeRef, scope)) return;
       if (!merge && scope.userId !== userId) return;
+
+      // Not while a whole-history read is out: it may have been answered
+      // before this change was made, and would put the old rows back.
+      if (ids && ids.length > 0 && ids.length <= MAX_ROWS_BY_ID && wholeReadsInFlight.current === 0) {
+        const rowTicket = transactionReads.take();
+        let rows: Transaction[] | null = null;
+        try {
+          rows = await fetchTransactionsFor(userId, scope, ids);
+        } catch (err: any) {
+          log.warn('[loadTransactions] could not re-read the changed rows:', err?.message || err);
+        }
+        if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
+        if (rows && transactionReads.accepts(rowTicket)) {
+          const fresh = rows;
+          const asked = new Set(ids);
+          setAppState(prev => (
+            isCurrentAccountDataScope(accountScopeRef, scope) && prev.user?.id === scope.userId
+              // A row asked for and not returned has been deleted.
+              ? { ...prev, transactions: [...fresh, ...prev.transactions.filter(t => !asked.has(t.id))] }
+              : prev
+          ));
+          return;
+        }
+        // Failed, or overtaken by a newer answer about other rows: read it all.
+      }
+
+      wholeReadsInFlight.current += 1;
       // Claimed before the request goes out, so tickets are ordered by when
       // the read STARTED — which is what decides whose answer is older.
       const ticket = transactionReads.take();
@@ -583,9 +619,11 @@ export const useDataLoading = ({
         if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
 
         // A replace has to carry the partner's rows too, or it drops them.
-        // Best-effort: a partner read that fails leaves the signed-in user's
-        // own list intact rather than blocking the whole reload.
+        // A partner read that fails keeps the partner's rows already on
+        // screen: replacing the list with one person's half raised the
+        // household's balance by everything the other one had spent.
         let data = own;
+        let partnerReadFailed = false;
         const partnerId = partnerOwnerIdRef.current === scope.userId
           && partnerOwnerGenerationRef.current === scope.generation
           ? partnerIdRef.current
@@ -593,12 +631,11 @@ export const useDataLoading = ({
         if (!merge && partnerId && partnerId !== userId) {
           const partnerRows = await fetchTransactionsFor(partnerId, scope);
           if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
-          if (partnerRows && partnerRows.length > 0) {
-            data = mergeTransactions(own, partnerRows);
-          }
+          if (partnerRows === null) partnerReadFailed = true;
+          else if (partnerRows.length > 0) data = mergeTransactions(own, partnerRows);
         }
 
-        if (data.length > 0) {
+        if (data.length > 0 || partnerReadFailed) {
           const transactions = data;
 
           log.debug('[loadTransactions] OK, count:', transactions.length);
@@ -611,9 +648,12 @@ export const useDataLoading = ({
           }
           setAppState(prev => {
             if (!isCurrentAccountDataScope(accountScopeRef, scope) || prev.user?.id !== scope.userId) return prev;
+            const kept = partnerReadFailed
+              ? prev.transactions.filter((tx) => tx.user_id === partnerId)
+              : [];
             const mergedTransactions = merge
               ? mergeTransactions(prev.transactions, transactions)
-              : transactions;
+              : mergeTransactions(transactions, kept);
             return { ...prev, transactions: mergedTransactions };
           });
         } else {
@@ -637,6 +677,8 @@ export const useDataLoading = ({
         const msg = `Load transactions exception: ${err?.message || err}`;
         log.error(msg);
         if (isCurrentAccountDataScope(accountScopeRef, scope)) setDbError(msg);
+      } finally {
+        wholeReadsInFlight.current -= 1;
       }
     },
     [accountScopeRef, fetchTransactionsFor, transactionReads, setAppState, setDbError],
@@ -809,16 +851,23 @@ export const useDataLoading = ({
         const wantsBudgets = prev.budgets.length === 0 && cached.budgets.length > 0;
         const wantsIncome =
           !!prev.user && !prev.user.monthlyIncome && cached.monthlyIncome > 0;
-        if (!wantsTransactions && !wantsBudgets && !wantsIncome) return prev;
+        // Only ever to let somebody in on what was last known. A lapsed
+        // account is locked on a fresh read and never on a remembered one: the
+        // subscription may have been renewed since.
+        const wantsAccess = !!cached.access
+          && getEntitlementStatus(prev.user) === 'checking'
+          && getEntitlementStatus(cached.access, serverNow()) === 'active';
+        if (!wantsTransactions && !wantsBudgets && !wantsIncome && !wantsAccess) return prev;
 
         return {
           ...prev,
           transactions: wantsTransactions ? cached.transactions : prev.transactions,
           budgets: wantsBudgets ? cached.budgets : prev.budgets,
-          user:
-            prev.user && wantsIncome
-              ? { ...prev.user, monthlyIncome: cached.monthlyIncome }
-              : prev.user,
+          user: prev.user && {
+            ...prev.user,
+            ...(wantsIncome ? { monthlyIncome: cached.monthlyIncome } : {}),
+            ...(wantsAccess ? cached.access as Partial<NonNullable<AppState['user']>> : {}),
+          },
           settings: wantsBudgets
             ? { ...prev.settings, hiddenCategories: cached.hiddenCategories }
             : prev.settings,
@@ -829,10 +878,11 @@ export const useDataLoading = ({
     [accountScopeRef, setAppState],
   );
 
-  // Load all data from Supabase
+  // Load all data from Supabase. Resolves false when the account's settings
+  // could not be read, which is what makes the launch worth trying again.
   const loadUserData = useCallback(
-    async (userId: string, scope: AccountDataScope) => {
-      if (scope.userId !== userId || !isCurrentAccountDataScope(accountScopeRef, scope)) return;
+    async (userId: string, scope: AccountDataScope): Promise<boolean> => {
+      if (scope.userId !== userId || !isCurrentAccountDataScope(accountScopeRef, scope)) return false;
       log.debug('loadUserData called for user:', userId);
       // Before the round-trips, not after: the whole point is the second the
       // fetches spend in flight.
@@ -847,21 +897,21 @@ export const useDataLoading = ({
       // The clock sync rides along for the same reason. It has to land before
       // the trial date it is compared against is any use, and it costs nothing
       // here — it is one more request in a batch that is already waiting.
-      await Promise.all([
+      const [, settingsRead] = await Promise.all([
         loadUserBudgets(userId, scope), // user-specific budget limits
         loadUserSettings(userId, scope), // monthly_income, theme, trial flags
         loadTransactions(userId, { scope }),
         syncServerClock(), // what time the database thinks it is
       ]);
-      if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
+      if (!isCurrentAccountDataScope(accountScopeRef, scope)) return false;
 
       // Must stay after loadTransactions: it merges the partner's rows onto
       // the list that call populates. It must also stay after
       // loadUserSettings, which reads budgetingSolo and defers to the
       // `=== false` this call sets.
       await loadHouseholdLink(userId, scope);
-      if (!isCurrentAccountDataScope(accountScopeRef, scope)) return;
       log.debug('loadUserData completed');
+      return settingsRead;
     },
     [accountScopeRef, hydrateFromCache, loadCategories, loadHouseholdLink, loadTransactions, loadUserBudgets, loadUserSettings],
   );

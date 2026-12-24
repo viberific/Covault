@@ -407,7 +407,8 @@ final class WidgetDeltaStore {
     // AUTO_FILE_THRESHOLD_END
 
     static Match matchFor(Context context, String vendor) {
-        String key = normalize(vendor);
+        String asSent = normalize(vendor);
+        String key = normalize(withoutStoreNumber(vendor));
         if (key.isEmpty()) return new Match("Other", 0);
         try {
             JSONArray rules = new JSONArray(prefs(context).getString(RULES_KEY, "[]"));
@@ -421,7 +422,7 @@ final class WidgetDeltaStore {
                 if (matchKey.isEmpty() || category.isEmpty()) continue;
 
                 // Exact wins outright, at full confidence.
-                if (key.equals(matchKey)) return new Match(category, 1);
+                if (key.equals(matchKey) || asSent.equals(matchKey)) return new Match(category, 1);
 
                 // Coverage score, same formula as scoreVendorMatch in
                 // lib/vendorMatchConfidence.ts: how much of the incoming name
@@ -484,7 +485,8 @@ final class WidgetDeltaStore {
      * guess is worse than no button — the purchase still waits in Review.
      */
     static String[] quickFileFor(Context context, String vendor) {
-        String key = normalize(vendor);
+        String asSent = normalize(vendor);
+        String key = normalize(withoutStoreNumber(vendor));
         if (key.isEmpty()) return null;
         try {
             JSONArray rules = new JSONArray(prefs(context).getString(RULES_KEY, "[]"));
@@ -494,7 +496,7 @@ final class WidgetDeltaStore {
                 if (r == null) continue;
                 String matchKey = normalize(r.optString("matchKey", ""));
                 if (matchKey.isEmpty()) continue;
-                boolean exact = key.equals(matchKey);
+                boolean exact = key.equals(matchKey) || asSent.equals(matchKey);
                 boolean prefix = "prefix".equals(r.optString("matchType", "")) && key.startsWith(matchKey);
                 if (!exact && !prefix) continue;
                 String[] pair = pairOf(r.optJSONArray("quickFile"));
@@ -515,8 +517,24 @@ final class WidgetDeltaStore {
         return new String[] { first, second };
     }
 
+    /**
+     * The same key the app saves its rules under: toMatchKey in
+     * app/lib/vendors/vendorMatchConfidence.ts, letters and digits only. This
+     * once took out spaces alone, so no rule for Wendy's, A&W or 7-Eleven ever
+     * matched here and each of them was announced as waiting for Review.
+     * widgetMatchesSavedRules.test.ts holds the two together.
+     */
+    // RULE_KEY_BEGIN
     private static String normalize(String s) {
         if (s == null) return "";
-        return s.toLowerCase(Locale.US).replaceAll("\\s+", "");
+        return s.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
     }
+
+    /** The bank's name for a shop without its store number, which the app takes off before a rule is saved. */
+    private static String withoutStoreNumber(String vendor) {
+        if (vendor == null) return "";
+        String shop = vendor.replaceAll("\\s*#\\s*\\d+", " ").replaceAll("\\s+\\d{2,}\\s*$", "");
+        return normalize(shop).isEmpty() ? vendor : shop;
+    }
+    // RULE_KEY_END
 }

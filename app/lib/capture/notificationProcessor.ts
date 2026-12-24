@@ -28,6 +28,7 @@ import {
   getVendorMap,
   isNotificationProcessed,
   markNotificationProcessed,
+  processedNotificationKeysStartingWith,
   isNotificationRejected,
   markNotificationRejected,
   getCachedAIResult,
@@ -41,7 +42,7 @@ import { aiFindRefundMatch, aiLooksLikeIgnoredAlert } from '../ai/aiExtractor';
 import type { LearnedVendorExample } from '../ai/aiExtractor';
 import { checkNotificationRules, bumpRuleUseCount, listIgnoredPatterns } from './notificationRules';
 import { candidatePatternsFor } from './notificationShape';
-import { getLocalToday, parseLocalDate, toLocalIsoDay } from '../time/dateUtils';
+import { parseLocalDate, toLocalIsoDay } from '../time/dateUtils';
 import { extractWithAI, type AIExtractionResult } from '../ai/aiExtractor';
 import { canAutoAcceptCapture } from './notificationAutoAccept';
 import { insertNotificationTransaction } from './notificationPersistence';
@@ -61,11 +62,13 @@ import {
 } from './captureSources';
 import { parseEmailAlert } from './emailNotification';
 import {
+  isAnotherAlertFromSameApp,
   isOtherAppSameTap,
+  isSeparateAnnouncement,
   withCaptureMarker,
   withEmailPairedMarker,
 } from './captureChannel';
-import { detectFuelHold, isFuelMerchant, isHoldAmount, pastFillAmounts, withFuelHoldMarker } from './fuelHold';
+import { detectFuelHold, isFuelPurchase, isHoldAmount, pastFillAmounts, withFuelHoldMarker } from './fuelHold';
 import { withCaptureNotificationMarker } from './captureNotificationMarker';
 import {
   assignCaptureCategory,
@@ -168,8 +171,15 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const recentlyProcessedCache = new Map<string, number>();
 /** The keys in the cache above that were turned down. See notificationMarkers. */
 const recentlyRejectedKeys = new Set<string>();
+/**
+ * When the alert behind each recent key was posted, if the phone said. The key
+ * is the wording alone, so the second identical purchase of the day shares it;
+ * the post time is what shows it is not the first one arriving again.
+ */
+const recentPostTimes = new Map<string, number>();
 const notificationMarkers = createNotificationMarkers(recentlyProcessedCache, {
   isProcessed: isNotificationProcessed,
+  processedKeysStartingWith: processedNotificationKeysStartingWith,
   markProcessed: markNotificationProcessed,
   isRejected: isNotificationRejected,
   markRejected: markNotificationRejected,
@@ -278,8 +288,9 @@ const DEDUP_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
  * the ledger. In that case we keep the content-only key, which can over-dedup
  * but can never double-insert.
  *
- * Same-day repeats still collapse here — Step 4's same-day/same-amount hard
- * skip is the intended guard for those.
+ * Same-day repeats share this key. The post time recorded beside it tells them
+ * apart (see notificationMarkers), and Step 4 makes the same distinction
+ * against the ledger.
  */
 /**
  * The user's confirmed vendor -> category decisions, most recent first.
@@ -329,6 +340,7 @@ function evictExpiredCacheEntries(): void {
     if (now - addedAt > DEDUP_CACHE_TTL_MS) {
       recentlyProcessedCache.delete(key);
       recentlyRejectedKeys.delete(key);
+      recentPostTimes.delete(key);
     }
   }
 }
@@ -337,6 +349,7 @@ function evictExpiredCacheEntries(): void {
 export function _clearDedupCacheForTesting(): void {
   recentlyProcessedCache.clear();
   recentlyRejectedKeys.clear();
+  recentPostTimes.clear();
   inFlightPurchaseKeys.clear();
 }
 
@@ -413,75 +426,41 @@ export interface NotificationInput {
 
 
 /**
- * Check if a notification has already been processed by looking at
- * the transactions table directly.
+ * Is this alert's purchase already in the ledger?
  *
- * A notification is considered a duplicate if a record with the same
- * vendor + amount exists within a ±1 minute window of the notification
- * timestamp.
- *
- * This replaces the old fingerprint-table approach, which required a
- * separate Supabase table and could silently drop notifications when
- * that table had issues.
+ * Yes only for a row on the alert's own day, with the same amount and the same
+ * merchant, that was not announced by this same app's other alert. A row a day
+ * or two away is the next coffee or bus fare, not this one again: matching
+ * those here dropped them without a trace, so they are left to Step 4, which
+ * records them and marks them as possible duplicates.
  */
 async function checkAlreadyProcessed(
   userId: string,
   amount: number | null,
   vendor: string | null,
-  notificationTimestamp: number,
+  day: string,
+  alert: { packageName: string; notifiedAt?: number },
 ): Promise<boolean> {
   if (amount == null || vendor == null) return false;
 
   const normalizedVendor = normalizeVendorForDedup(vendor);
-
-  // ── Check transactions table ──
-  // Query by `date` using a ±3 day window so that recurring transactions
-  // or slightly delayed notifications are caught across all budgets.
-  //
-  // Centred on the notification's own timestamp, not on today. Those are the
-  // same thing for a notification arriving now, and different for the case
-  // this exists to catch — a rescan of the shade picking up something from
-  // several days ago, where a window around today can sit entirely past the
-  // charge it should have matched.
-  const anchor = notificationTimestamp > 0
-    ? new Date(notificationTimestamp)
-    : parseLocalDate(getLocalToday());
-  const todayDate = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
-  const windowStartDate = new Date(todayDate.getTime() - RECURRING_DATE_TOLERANCE_DAYS * MS_PER_DAY);
-  const windowEndDate = new Date(todayDate.getTime() + RECURRING_DATE_TOLERANCE_DAYS * MS_PER_DAY);
-  // Local calendar days, like the anchor they are built from. The UTC slice
-  // read a local midnight east of Greenwich as the day before.
-  const startDateStr = toLocalIsoDay(windowStartDate);
-  const endDateStr = toLocalIsoDay(windowEndDate);
-
-  // One read, against the ledger.
-  //
-  // There used to be a second, against `pending_transactions` — a table that
-  // does not exist. It was moved alongside this one rather than after it,
-  // because a capture arriving with the app closed was waiting out its 404
-  // before it could appear. It is gone now, which is the same saving without
-  // the request: a table that is not there can hold no duplicate.
   const { data: txRows } = await supabase
     .from('transactions')
-    .select('id, vendor, amount, date')
+    .select('id, vendor, amount, date, raw_notification')
     .eq('user_id', userId)
-    .gte('date', startDateStr)
-    .lte('date', endDateStr);
+    .gte('date', day)
+    .lte('date', day);
 
-  if (txRows && txRows.length > 0) {
-    for (const tx of txRows) {
-      if (Math.abs(Number(tx.amount) - amount) < AMOUNT_TOLERANCE) {
-        const exactMatch = normalizeVendorForDedup(tx.vendor) === normalizedVendor;
-        const fuzzyMatch = fuzzyVendorMatch(tx.vendor, vendor);
-        if (exactMatch || fuzzyMatch) {
-          log.debug(`[dedup] Duplicate found in transactions: ${tx.vendor} $${tx.amount} (fuzzy=${fuzzyMatch})`);
-          return true;
-        }
-      }
-    }
-  }
-
-  return false;
+  const recorded = (txRows ?? []).find((tx) =>
+    // The query asks for one day; checked again because this answer drops the
+    // purchase, and a reply that ignored the filter must not decide that.
+    String(tx.date).slice(0, 10) === day
+    && Math.abs(Number(tx.amount) - amount) < AMOUNT_TOLERANCE
+    && (normalizeVendorForDedup(tx.vendor) === normalizedVendor || fuzzyVendorMatch(tx.vendor, vendor))
+    && !isAnotherAlertFromSameApp(tx, alert),
+  );
+  if (recorded) log.debug(`[dedup] Duplicate found in transactions: ${recorded.vendor} $${recorded.amount}`);
+  return recorded !== undefined;
 }
 
 // Re-exported from formatVendorName.ts so existing call sites keep working.
@@ -907,6 +886,9 @@ export async function processNotificationWithAI(
     );
   } finally {
     inFlightProcessingKeys.delete(inMemoryKey);
+    if (input.notificationTimestamp && recentlyProcessedCache.has(inMemoryKey)) {
+      recentPostTimes.set(inMemoryKey, input.notificationTimestamp);
+    }
   }
 }
 
@@ -933,6 +915,11 @@ async function processNotificationWithAIImpl(
     input.notificationTimestamp,
   );
 
+  // Every "this purchase is on the books" outcome below records the same two
+  // things: the alert's key, and the moment it was posted.
+  const rememberCaptured = () =>
+    notificationMarkers.recordCaptured(inMemoryKey, capturedKey, undefined, input.notificationTimestamp);
+
   // Tracks a soft-dup match found in Step 4 so the Step 6 insert can
   // surface the warning in the returned result. Cleared on every call.
   let softDupMatch: { id: string; vendor: string; amount: number; date: string } | null = null;
@@ -941,7 +928,11 @@ async function processNotificationWithAIImpl(
   // Fast check to prevent the same notification from being processed
   // multiple times during a scan or rapid re-broadcast.
   evictExpiredCacheEntries();
-  if (!input.forceReprocess && recentlyProcessedCache.has(inMemoryKey)) {
+  if (
+    !input.forceReprocess
+    && recentlyProcessedCache.has(inMemoryKey)
+    && !isSeparateAnnouncement(recentPostTimes.get(inMemoryKey), input.notificationTimestamp)
+  ) {
     log.debug('[AI pipeline] In-memory dedup hit, skipping');
     return {
       processed: false,
@@ -952,7 +943,7 @@ async function processNotificationWithAIImpl(
       // a rejection can later be overturned by a rescan.
       alreadyRejected:
         notificationMarkers.wasRejected(inMemoryKey)
-        && !notificationMarkers.isCaptured(capturedKey, inMemoryKey),
+        && !notificationMarkers.isCaptured(capturedKey, inMemoryKey, input.notificationTimestamp),
       bankName: input.bankName,
     };
   }
@@ -979,7 +970,8 @@ async function processNotificationWithAIImpl(
     userId,
     quickAmount,
     input.fallbackVendor || null,
-    notifTimestamp,
+    captureDayOf(input.notificationTimestamp),
+    { packageName: input.bankAppId, notifiedAt: input.notificationTimestamp },
   ).catch((e) => {
     // Never allowed to reject: this promise is created before the early exits
     // below and may end up with nobody awaiting it. Falling back to "not a
@@ -1031,7 +1023,7 @@ async function processNotificationWithAIImpl(
   // user clears it from the <> page and the app is closed/reopened.
   // A CAPTURE is permanent: the row is in the ledger and must never be
   // inserted twice, so forceReprocess deliberately does not bypass this.
-  if (notificationMarkers.isCaptured(capturedKey, inMemoryKey)) {
+  if (notificationMarkers.isCaptured(capturedKey, inMemoryKey, input.notificationTimestamp)) {
     log.debug('[AI pipeline] Persistent dedup hit (already captured), skipping');
     // Warm the in-memory cache so subsequent checks in this session are fast
     notificationMarkers.rememberRecent(inMemoryKey);
@@ -1278,9 +1270,9 @@ async function processNotificationWithAIImpl(
           confidenceLabel: aiResult.confidenceLabel,
         });
       } catch (err) {
-        // AI failed to load (network, WASM not supported, etc.) — fall
-        // through and use the regex result anyway. Better a slightly-wrong
-        // extraction than no extraction at all.
+        // The model is not on this phone yet, or would not run. That says
+        // nothing about the purchase, so nothing is remembered: the parser's
+        // own reading is used, and Step 2c keeps it in Review.
         log.warn('[AI fallback] failed, using regex result:', err);
         aiResult = null;
       }
@@ -1292,17 +1284,25 @@ async function processNotificationWithAIImpl(
           `${aiResult.vendor} $${aiResult.amount}` +
           (parsed.confidenceReasons ? ` (reasons: ${parsed.confidenceReasons.join(', ')})` : ''),
         );
-        // Merge the AI result over the regex result. The AI's vendor
-        // wins if the regex didn't find one or if the AI's vendor is
-        // meaningfully different.
+        // The AI's reading of the merchant replaces the regex one. The amount
+        // does not: the model never chooses a figure, its caller takes the
+        // first one in the text, and the parser has already told the charge
+        // from a balance or a limit quoted beside it.
         parsed = {
           ...parsed,
           vendorDisplay: aiResult.vendor,
           vendorKey: aiResult.vendor.toLowerCase().replace(/[^a-z0-9]/g, ''),
-          amount: aiResult.amount,
+          amount: parsed.amount ?? aiResult.amount,
         };
+      } else if (parsed.vendorDisplay && parsed.vendorDisplay !== 'Unknown' && parsed.amount) {
+        // The model says this is not a purchase, and the parser found a shop
+        // and an amount. The model gets that wrong about one time in six, and
+        // refusing on its word made the purchase disappear with no trace. So
+        // it is a doubt, not a verdict: the parser's reading goes to Review.
+        log.debug(`[AI fallback] AI doubts "${parsed.vendorDisplay}" $${parsed.amount}; keeping it for review`);
+        aiResult = null;
       } else if (aiResult.rejectionReason) {
-        // The AI thinks this isn't a transaction. Trust it over the regex.
+        // Neither of them can name a shop and an amount.
         log.debug(`[AI fallback] parser=${parserConfidence.toFixed(2)} → AI rejected: ${aiResult.rejectionReason}`);
         notificationMarkers.recordRejected(inMemoryKey);
         return {
@@ -1335,12 +1335,16 @@ async function processNotificationWithAIImpl(
   // captured" by the notification and then found nothing in Review, with no
   // error anywhere. Every purchase the on-device model was unsure about was
   // silently destroyed.
-  const lowConfidenceExtraction =
-    !!aiResult && aiResult.isTransaction && (aiResult.confidence ?? 1) < LOW_CONFIDENCE_REVIEW_THRESHOLD;
+  //
+  // An unsure parser with no second opinion counts as unsure too: the model
+  // not being on the phone yet is no reason to trust a guess.
+  const lowConfidenceExtraction = aiResult
+    ? aiResult.isTransaction && (aiResult.confidence ?? 1) < LOW_CONFIDENCE_REVIEW_THRESHOLD
+    : parserConfidence < AI_FALLBACK_CONFIDENCE_THRESHOLD;
   if (lowConfidenceExtraction) {
     log.debug(
-      `[AI pipeline] Low confidence (${aiResult!.confidenceLabel}, ` +
-      `${(aiResult!.confidence ?? 0).toFixed(2)}) — capturing for review rather than auto-filing`,
+      `[AI pipeline] Low confidence (${(aiResult?.confidence ?? parserConfidence).toFixed(2)}) ` +
+      '— capturing for review rather than auto-filing',
     );
   }
 
@@ -1379,7 +1383,7 @@ async function processNotificationWithAIImpl(
     const refundWindowEnd = toLocalIsoDay(new Date(
       notifTimestamp + REFUND_MATCH_WINDOW_DAYS * MS_PER_DAY
     ));
-    const { data: refundCandidates } = await supabase
+    const { data: refundCandidates, error: refundLookupError } = await supabase
       .from('transactions')
       .select('id, vendor, amount, date, budget, refunded')
       .eq('user_id', userId)
@@ -1388,6 +1392,12 @@ async function processNotificationWithAIImpl(
       .eq('refunded', false)
       .gt('amount', 0)
       .eq('is_projected', false);
+
+    if (refundLookupError) {
+      // Not "there is no purchase to refund", only "could not ask". Recording
+      // it as turned down made the app ignore the refund for a week.
+      throw new CaptureNotSavedError(refundLookupError.message || 'refund lookup failed');
+    }
 
     if (refundCandidates && refundCandidates.length > 0) {
       const mapped: any[] = refundCandidates.map((row: any) => ({
@@ -1426,12 +1436,16 @@ async function processNotificationWithAIImpl(
           .update({ refunded: true })
           .eq('id', match.id);
         if (refundUpdateError) {
+          // Thrown so the refund stays queued and is tried again. It used to
+          // carry on to the insert below, which recorded money coming back as
+          // a new purchase: wrong by twice the amount.
           log.error('[AI pipeline] Failed to mark expense refunded:', refundUpdateError);
+          throw new CaptureNotSavedError(refundUpdateError.message || 'refund could not be recorded');
         } else {
           log.debug(
             `[AI pipeline] Refund matched: struck through ${match.vendor} $${match.amount} (${match.date})`,
           );
-          notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+          rememberCaptured();
           return {
             processed: true,
             isTransaction: true,
@@ -1447,8 +1461,6 @@ async function processNotificationWithAIImpl(
             },
           };
         }
-        // Fall through to the regular insert path if the update failed
-        // (rare; the user will see the refund twice but it won't block).
       } else {
         log.debug(
           `[AI pipeline] Refund ${vendor} $${rawAmount} has no matching expense in ${REFUND_MATCH_WINDOW_DAYS}-day window; skipping`,
@@ -1513,12 +1525,17 @@ async function processNotificationWithAIImpl(
     aliases: vendorAliases,
     amount,
     date: captureDay,
+    // A mail app's alert times say when mail was fetched, not when the card
+    // was used, so an email keeps the plain same-day rule.
+    ...(input.channel !== 'email'
+      ? { packageName: input.bankAppId, notifiedAt: input.notificationTimestamp }
+      : {}),
   });
 
   if (duplicateDecision.kind === 'hard') {
     const duplicate = duplicateDecision.transaction;
     log.debug(`[AI pipeline] Hard skip: same-day same-amount match ${duplicate.vendor} $${duplicate.amount} (${duplicate.date})`);
-    notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+    rememberCaptured();
     return {
       processed: true,
       isTransaction: true,
@@ -1569,7 +1586,7 @@ async function processNotificationWithAIImpl(
       log.debug(
         `[AI pipeline] Another app already reported this tap: ${sameTap.vendor} $${sameTap.amount}; dropping the second report from ${input.bankAppId}`,
       );
-      notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+      rememberCaptured();
       return {
         processed: true,
         isTransaction: true,
@@ -1628,7 +1645,7 @@ async function processNotificationWithAIImpl(
         log.warn('[AI pipeline] Could not mark the bank row as paired:', e);
       }
 
-      notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+      rememberCaptured();
       return {
         processed: true,
         isTransaction: true,
@@ -1682,7 +1699,7 @@ async function processNotificationWithAIImpl(
         log.warn('[AI pipeline] Could not upgrade the email row with the bank alert:', e);
       }
 
-      notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+      rememberCaptured();
       return {
         processed: true,
         isTransaction: true,
@@ -1737,15 +1754,11 @@ async function processNotificationWithAIImpl(
   );
 
   if (!categoryId) {
+    // The budgets have not loaded, or could not be read. Returning here told
+    // the queue this capture was dealt with, and it was thrown away; thrown,
+    // it stays parked and is tried again once there are budgets to file into.
     log.error('[AI pipeline] No category available for transaction');
-    return {
-      processed: true,
-      isTransaction: true,
-      vendor,
-      amount,
-      rejectionReason: 'No budget category available',
-      bankName: input.bankName,
-    };
+    throw new CaptureNotSavedError('no budget category available yet');
   }
 
   // ── Step 5b: The charge is one Covault already knows about ──
@@ -1833,7 +1846,7 @@ async function processNotificationWithAIImpl(
       }
     }
 
-    notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+    rememberCaptured();
     return {
       processed: true,
       isTransaction: true,
@@ -1874,7 +1887,7 @@ async function processNotificationWithAIImpl(
   // already looks like a hold is worth a round-trip for the user's fill history,
   // which keeps the added query off the path of every ordinary purchase.
   let priorFills: number[] = [];
-  if (isHoldAmount(amount) && isFuelMerchant(`${finalVendorName} ${input.rawNotification || ''}`)) {
+  if (isHoldAmount(amount) && isFuelPurchase(finalVendorName, input.rawNotification)) {
     priorFills = await fetchPriorFuelFills(userId, finalVendorName);
   }
   const fuelHold = detectFuelHold({
@@ -2062,7 +2075,7 @@ async function processNotificationWithAIImpl(
   // same charge.
   const { data: raceCheck } = await supabase
     .from('transactions')
-    .select('id, vendor, amount, date, created_at')
+    .select('id, vendor, amount, date, created_at, raw_notification')
     .eq('user_id', userId)
     .eq('date', captureDay)
     .eq('amount', storedAmount);
@@ -2070,7 +2083,12 @@ async function processNotificationWithAIImpl(
   if (raceCheck && raceCheck.length > 1) {
     const normalizedOur = normalizeVendorForDedup(finalVendorName);
     const sameCharge = raceCheck.filter(
-      (row) => normalizeVendorForDedup(row.vendor) === normalizedOur,
+      (row) => normalizeVendorForDedup(row.vendor) === normalizedOur
+        // The morning's coffee is not a race with this afternoon's.
+        && !isAnotherAlertFromSameApp(row, {
+          packageName: input.bankAppId,
+          notifiedAt: input.notificationTimestamp,
+        }),
     );
     // Our own row missing from a read taken after our own successful insert
     // means we cannot establish an order, so we keep it. A visible duplicate
@@ -2094,7 +2112,7 @@ async function processNotificationWithAIImpl(
       }
       // The winning row is in the ledger, so this notification is captured
       // and must not be imported again.
-      notificationMarkers.recordCaptured(inMemoryKey, capturedKey);
+      rememberCaptured();
       releasePurchase(purchaseKey);
       return {
         processed: true,
@@ -2142,6 +2160,8 @@ async function processNotificationWithAIImpl(
     capturedKey,
     transactionId,
     autoAccepted,
+    undefined,
+    input.notificationTimestamp,
   );
 
   return {
